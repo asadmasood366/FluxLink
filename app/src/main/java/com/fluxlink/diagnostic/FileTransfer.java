@@ -43,17 +43,17 @@ final class FileTransfer {
  void cancelSending(){for(Socket s:outgoing)try{s.close();}catch(IOException ignored){}}
  void close(){stop();cancelSending();workers.shutdownNow();}
  static final class Session {
-  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final int writeDirection,readDirection;long written=0,read=0;
+  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final Cipher encrypt,decrypt;final int writeDirection,readDirection;long written=0,read=0;
   Session(Socket s,byte[] secret,boolean sender)throws Exception {
    s.setSoTimeout(30000);in=new DataInputStream(new BufferedInputStream(s.getInputStream(),CHUNK));out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),CHUNK));
    byte[] challenge=new byte[32];
    if(sender){if(in.readInt()!=MAGIC)throw new IOException("Incompatible file receiver");in.readFully(challenge);}else{RANDOM.nextBytes(challenge);out.writeInt(MAGIC);out.write(challenge);out.flush();}
    byte[] senderSalt=new byte[32];if(sender){RANDOM.nextBytes(senderSalt);out.write(senderSalt);out.flush();}else in.readFully(senderSalt);
    Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret,"HmacSHA256"));mac.update("FluxLink file session v2".getBytes(StandardCharsets.UTF_8));mac.update(challenge);key=new SecretKeySpec(mac.doFinal(senderSalt),"AES");
-   writeDirection=sender?1:2;readDirection=sender?2:1;
+   writeDirection=sender?1:2;readDirection=sender?2:1;encrypt=Cipher.getInstance("AES/GCM/NoPadding");decrypt=Cipher.getInstance("AES/GCM/NoPadding");
   }
   byte[] transform(int mode,int direction,long seq,byte[] data,int length)throws Exception {
-   Cipher c=Cipher.getInstance("AES/GCM/NoPadding");byte[] nonce=ByteBuffer.allocate(12).putInt(direction).putLong(seq).array();c.init(mode,key,new GCMParameterSpec(128,nonce));return c.doFinal(data,0,length);
+   Cipher c=mode==Cipher.ENCRYPT_MODE?encrypt:decrypt;byte[] nonce=ByteBuffer.allocate(12).putInt(direction).putLong(seq).array();c.init(mode,key,new GCMParameterSpec(128,nonce));return c.doFinal(data,0,length);
   }
   void write(byte[] b,int n)throws Exception {if(n<0||n>CHUNK)throw new IOException("Record too large");byte[] enc=transform(Cipher.ENCRYPT_MODE,writeDirection,written++,b,n);out.writeInt(enc.length);out.write(enc);}
   byte[] read()throws Exception {int n=in.readInt();if(n<16||n>CHUNK+16)throw new IOException("Invalid record length");byte[] enc=new byte[n];in.readFully(enc);return transform(Cipher.DECRYPT_MODE,readDirection,read++,enc,n);}
@@ -83,13 +83,14 @@ final class FileTransfer {
   finally{if(pending!=null&&!published)try{resolver.delete(pending,null,null);}catch(Exception ignored){}sockets.remove(socket);}
  }
  static String progress(String label,long count,long expected,long start){double secs=Math.max(.001,(System.nanoTime()-start)/1e9);return String.format(Locale.US,"%s: %.1f MB%s | %.1f MB/s",label,count/1e6,expected>=0?String.format(Locale.US," / %.1f MB",expected/1e6):"",count/1e6/secs);}
- void send(Uri uri,String dst,String source,byte[] key)throws Exception{
+ void send(Uri uri,String dst,String source,byte[] key)throws Exception{send(uri,dst,source,key,null);}
+ void send(Uri uri,String dst,String source,byte[] key,android.net.Network network)throws Exception{
   String name="received-file";long size=-1;
   try(Cursor c=resolver.query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){if(c!=null&&c.moveToFirst()){if(!c.isNull(0))name=c.getString(0);if(!c.isNull(1))size=c.getLong(1);}}
-  try(Socket s=new Socket()){
+  try(Socket s=network==null?new Socket():network.getSocketFactory().createSocket()){
    sockets.add(s);outgoing.add(s);
    try{
-    if(!source.isEmpty())s.bind(new InetSocketAddress(source,0));s.setSendBufferSize(1024*1024);s.connect(new InetSocketAddress(dst,PORT),5000);
+    if(network==null&&!source.isEmpty())s.bind(new InetSocketAddress(source,0));s.setSendBufferSize(1024*1024);s.connect(new InetSocketAddress(dst,PORT),5000);
     Session session=new Session(s,key,true);byte[] h=header(name,size);session.write(h,h.length);session.flush();if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Receiver refused file");
     long count=0,start=System.nanoTime(),last=start;byte[] b=new byte[CHUNK];MessageDigest sha=MessageDigest.getInstance("SHA-256");
     try(InputStream in=resolver.openInputStream(uri)){if(in==null)throw new IOException("File unavailable");int n;while((n=in.read(b))!=-1){if(n==0)continue;session.write(b,n);sha.update(b,0,n);count+=n;long now=System.nanoTime();if(now-last>1_000_000_000L){log.accept(progress("Sending "+name,count,size,start));last=now;}}}
