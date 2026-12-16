@@ -23,8 +23,8 @@ final class FileTransfer {
  static final SecureRandom RANDOM=new SecureRandom();
  final ContentResolver resolver;
  final Consumer<String> log;
- ParallelFiles parallel;
- final ExecutorService workers=Executors.newFixedThreadPool(6);
+ ParallelFiles parallel; DirectFiles direct;
+ final ExecutorService workers=Executors.newFixedThreadPool(12);
  final Set<Socket> sockets=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  final Set<Socket> outgoing=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  volatile ServerSocket listener;
@@ -39,7 +39,7 @@ final class FileTransfer {
   if(listener!=null)return encode(secret);
   byte[] key=random(24);
   ServerSocket ss=new ServerSocket();ss.setReuseAddress(true);ss.bind(new InetSocketAddress(PORT));secret=key;listener=ss;
-  Thread t=new Thread(()->{try{while(!ss.isClosed()){Socket s=ss.accept();if(sockets.size()>=6){s.close();continue;}sockets.add(s);workers.execute(()->receive(s,key));}}catch(Exception e){if(!ss.isClosed())log.accept("File listener: "+e.getMessage());}},"flux-file-listener");
+  Thread t=new Thread(()->{try{while(!ss.isClosed()){Socket s=ss.accept();if(sockets.size()-outgoing.size()>=10){s.close();continue;}sockets.add(s);workers.execute(()->receive(s,key));}}catch(Exception e){if(!ss.isClosed())log.accept("File listener: "+e.getMessage());}},"flux-file-listener");
   t.setDaemon(true);t.start();return encode(key);
  }
  synchronized void stop(){try{if(listener!=null)listener.close();}catch(IOException ignored){}listener=null;secret=null;for(Socket s:sockets)try{s.close();}catch(IOException ignored){}}
@@ -69,7 +69,7 @@ final class FileTransfer {
   Uri pending=null;boolean published=false,ended=false;incoming.incrementAndGet();
   try(Socket s=socket){
    Session session=new Session(s,key,false);
-   byte[] h=session.read();DataInputStream d=new DataInputStream(new ByteArrayInputStream(h));String name=safeName(d.readUTF());long expected=d.readLong();if(expected==-3&&name.equals(ParallelFiles.CMD)&&d.available()==0&&parallel!=null){parallel.receive(session);return;}if(expected==-2&&name.equals(END_SESSION)&&d.available()==0){session.write(new byte[]{1},1);session.flush();ended=true;return;}if(expected< -1||d.available()!=0)throw new IOException("Invalid file metadata");
+   byte[] h=session.read();DataInputStream d=new DataInputStream(new ByteArrayInputStream(h));String name=safeName(d.readUTF());long expected=d.readLong();if(expected==-4&&name.equals(DirectFiles.CMD)&&d.available()==0&&direct!=null){direct.receive(session);return;}if(expected==-3&&name.equals(ParallelFiles.CMD)&&d.available()==0&&parallel!=null){parallel.receive(session);return;}if(expected==-2&&name.equals(END_SESSION)&&d.available()==0){session.write(new byte[]{1},1);session.flush();ended=true;return;}if(expected< -1||d.available()!=0)throw new IOException("Invalid file metadata");
    ContentValues cv=new ContentValues();cv.put(MediaStore.MediaColumns.DISPLAY_NAME,name);cv.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");cv.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/FluxLink");cv.put(MediaStore.MediaColumns.IS_PENDING,1);
    pending=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(pending==null)throw new IOException("Unable to create Downloads file");
    long count=0,start=System.nanoTime(),last=start;MessageDigest sha=MessageDigest.getInstance("SHA-256");
