@@ -14,6 +14,7 @@ import javax.crypto.spec.*;
 final class Nearby {
  static final int UDP=47633, TCP=47634, MAGIC=0x464c5034;
  static final String QUERY="FLUXLINK_FIND_4", REPLY="FLUXLINK_HERE_4";
+ interface Payload {byte[] get()throws Exception;}
  interface Approval {boolean ask(String name,String code)throws Exception;}
  static final class Peer {final String name,ip;Peer(String n,String i){name=n;ip=i;}}
  final String name;final Supplier<byte[]> secret;final Approval approval;final Consumer<String> log;
@@ -55,7 +56,10 @@ final class Nearby {
  static void blob(DataOutputStream out,byte[] b)throws IOException{out.writeInt(b.length);out.write(b);}
  static byte[] blob(DataInputStream in)throws IOException{int n=in.readInt();if(n<1||n>256)throw new IOException("Invalid pairing data");return read(in,n);}
  static byte[] exchange(Socket s,boolean sender,String name,byte[] secret,Approval approval)throws Exception{
-  s.setSoTimeout(70000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+  s.setSoTimeout(70000);return exchangeStreams(s.getInputStream(),s.getOutputStream(),sender,name,()->secret,approval,24);
+ }
+ static byte[] exchangeStreams(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length)throws Exception{
+  DataInputStream in=new DataInputStream(input);DataOutputStream out=new DataOutputStream(output);
   out.writeInt(MAGIC);out.writeUTF(clean(name));out.flush();if(in.readInt()!=MAGIC)throw new IOException("Incompatible receiver");String other=clean(in.readUTF());
   KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair keys=generator.generateKeyPair();byte[] pub=keys.getPublic().getEncoded(),nonce=FileTransfer.random(32);
   byte[] commitment=hash(pub,nonce);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
@@ -66,7 +70,7 @@ final class Nearby {
   if(!approval.ask(other,code))throw new IOException("Pairing declined");
   byte[] confirm=hmac(key,sender?"sender approved":"receiver approved",transcript);out.write(confirm);out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,sender?"receiver approved":"sender approved",transcript)))throw new SecurityException("Pairing confirmation failed");
   Cipher c=Cipher.getInstance("AES/GCM/NoPadding");byte[] iv=new byte[12];c.init(sender?Cipher.DECRYPT_MODE:Cipher.ENCRYPT_MODE,new SecretKeySpec(hmac(key,"transfer secret",transcript),"AES"),new GCMParameterSpec(128,iv));c.updateAAD(transcript);
-  if(sender){byte[] result=c.doFinal(read(in,40));if(result.length!=24)throw new IOException("Invalid pairing key");return result;}else{out.write(c.doFinal(secret));out.flush();return null;}
+  if(sender){byte[] result=c.doFinal(read(in,length+16));if(result.length!=length)throw new IOException("Invalid pairing key");return result;}else{byte[] data=payload.get();if(data==null||data.length!=length)throw new IOException("Invalid pairing payload");out.write(c.doFinal(data));out.flush();return null;}
  }
  byte[] pair(String ip,Approval ask)throws Exception{try(Socket s=new Socket()){sockets.add(s);try{s.connect(new InetSocketAddress(ip,TCP),5000);return exchange(s,true,name,null,ask);}finally{sockets.remove(s);}}}
 }
