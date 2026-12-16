@@ -28,6 +28,7 @@ final class TransferRuntime {
  private volatile WeakReference<MainActivity> screen=new WeakReference<>(null);
  String sendMessage="Nothing sending yet",receiveMessage="Waiting for a connection",btMessage="Bluetooth finds devices even without shared Wi-Fi.",btReceiveMessage="Bluetooth will arrange a private hotspot when a sender connects.";
  String selected="No receiver selected",ip="",key="";
+ List<String> alternatives=Collections.emptyList();
  String lastSendProgress="",lastReceiveProgress="";
  private final ArrayDeque<String> log=new ArrayDeque<>();
  volatile TransferService service;
@@ -68,10 +69,10 @@ final class TransferRuntime {
  void startSend(List<Uri> uris,String dst,String source,byte[] secret,Network network,int streams)throws Exception{
   if(!sending.compareAndSet(false,true))throw new IllegalStateException("Transfer already running");
   cancelled.set(false);try{startService();}catch(Exception e){sending.set(false);throw e;}
-  List<Uri> list=new ArrayList<>(uris);lastSendProgress="";sendMessage="Sending "+list.size()+" file(s)…";notifyState();
+  List<Uri> list=new ArrayList<>(uris);List<String> candidates=new ArrayList<>(alternatives);lastSendProgress="";sendMessage="Sending "+list.size()+" file(s)…";notifyState();
   pool.submit(()->{
-   ExecutorService lanes=Executors.newFixedThreadPool(parallelEnabled?1:Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
-   try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{if(!parallelEnabled||!files.parallel.send(u,dst,source,secret,network,cancelled))files.send(u,dst,source,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
+   String chosen=dst,chosenSource=source;if(network==null&&candidates.size()>1){double best=0;for(String candidate:candidates){if(cancelled.get())break;String src=localSource(candidate);if(src.isEmpty())continue;try{double rate=files.parallel.probe(candidate,src,secret,null,cancelled,1);say(String.format(Locale.US,"Authenticated route %s: %.1f MB/s",candidate,rate));if(rate>best){best=rate;chosen=candidate;chosenSource=src;}}catch(Exception ignored){}}}final String destination=chosen,local=chosenSource;ExecutorService lanes=Executors.newFixedThreadPool(parallelEnabled?1:Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
+   try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{if(!parallelEnabled||!files.parallel.send(u,destination,local,secret,network,cancelled))files.send(u,destination,local,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
    catch(Exception e){say("Send failed: "+e.getMessage());}
    finally{lanes.shutdownNow();if(network!=null)try{files.finishSession(dst,secret,network);}catch(Exception e){say("Hotspot cleanup not acknowledged; receiver idle timeout will close it.");}for(Uri u:list)try{context.getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}main.post(()->{sending.set(false);if(network!=null){hotspot.releaseNetwork();ip="";key="";selected="Transfer finished • hotspot released";ui(a->a.restoreRuntime());}notifyState();stopIfIdle();});}
   });
@@ -87,7 +88,9 @@ final class TransferRuntime {
   PendingIntent open=PendingIntent.getActivity(context,91,new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   nm.notify(47636,new Notification.Builder(context,channel).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("FluxLink • restore Wi-Fi").setContentText("Turn Wi-Fi back on or reconnect to your previous router.").setContentIntent(open).setAutoCancel(true).build());
  }catch(Exception ignored){}}
- void paired(String dst,byte[] secret,String label){ip=dst;key=FileTransfer.encode(secret);selected=label;ui(a->{a.restoreRuntime();if(a.foreground&&a.page==1)a.pickFiles();});}
+ static String localSource(String dest){try{byte[] target=InetAddress.getByName(dest).getAddress();for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces()))if(ni.isUp()&&Nearby.localInterface(ni))for(InterfaceAddress ia:ni.getInterfaceAddresses()){byte[] b=ia.getAddress().getAddress();int prefix=ia.getNetworkPrefixLength();if(b.length!=4||target.length!=4||prefix<1||prefix>32)continue;boolean match=true;for(int i=0;i<prefix;i++)if(((b[i/8]^target[i/8])&(1<<(7-i%8)))!=0){match=false;break;}if(match)return ia.getAddress().getHostAddress();}}catch(Exception ignored){}return "";}
+ void paired(String dst,byte[] secret,String label){alternatives=Collections.singletonList(dst);pairedRoutes(dst,secret,label,alternatives);}
+ void pairedRoutes(String dst,byte[] secret,String label,List<String> routes){alternatives=new ArrayList<>(new LinkedHashSet<>(routes));ip=dst;key=FileTransfer.encode(secret);selected=label;ui(a->{a.restoreRuntime();if(a.foreground&&a.page==1)a.pickFiles();});}
  void lost(){ip="";key="";selected="Connection lost";ui(a->a.restoreRuntime());}
  void destroyWork(){main.removeCallbacks(idleCheck);receiving=false;pairing.set(false);cancel();nearby.stop();hotspot.stopReceiver();hotspot.releaseNetwork();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";lost();notifyState();offerRestore();}
 }
