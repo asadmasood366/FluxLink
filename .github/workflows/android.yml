@@ -4,7 +4,10 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: fluxlink-main-build
+  cancel-in-progress: true
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -35,6 +38,7 @@ jobs:
           test -f "$SDK/platforms/android-35/android.jar"
           test -x "$SDK/build-tools/35.0.0/apksigner"
       - name: Build APK
+        id: apk
         env:
           KEYSTORE_BASE64: ${{ secrets.FLUXLINK_KEYSTORE_BASE64 }}
           FLUXLINK_KEYSTORE_PASSWORD: ${{ secrets.FLUXLINK_KEYSTORE_PASSWORD }}
@@ -49,9 +53,11 @@ jobs:
             trap 'rm -f "$FLUXLINK_KEYSTORE_PATH"' EXIT
             gradle --no-daemon :app:assembleRelease
             cp app/build/outputs/apk/release/app-release.apk dist/FluxLink.apk
+            echo 'persistent=true' >> "$GITHUB_OUTPUT"
           else
             gradle --no-daemon :app:assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk dist/FluxLink.apk
+            echo 'persistent=false' >> "$GITHUB_OUTPUT"
             echo '::warning::Temporary debug signing; future versions may require reinstall.'
           fi
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/FluxLink.apk
@@ -61,3 +67,11 @@ jobs:
           name: FluxLink-APK
           path: dist/
           if-no-files-found: error
+      - name: Publish signed public release
+        if: steps.apk.outputs.persistent == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v0.3.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/FluxLink.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FluxLink $TAG" --notes "Automatically compiled and signed FluxLink Android build. Includes in-app update checking, local file sharing and network diagnostics." --latest
