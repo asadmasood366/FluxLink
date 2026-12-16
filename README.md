@@ -1,4 +1,4 @@
-# FluxLink 0.4
+# FluxLink 0.5
 
 Experimental Android local file sharing and network speed lab. Use on trusted local networks.
 
@@ -17,3 +17,6 @@ For maintainers: store a private JKS (alias fluxlink, same store/key password) a
 
 ## Modern interface
 Use Home, Send, Receive and Settings. Connect devices to the same Wi-Fi or hotspot. Start receiving on the destination, then select it from Send on the source. Compare the eight-digit pairing code on both screens and approve; the file picker opens after pairing. Discovery uses local UDP; pairing uses ephemeral ECDH with commitment and a user-compared authentication code. QR pairing is an alternative (contains a private session secret; do not share screenshots publicly). Manual connection and Speed Lab remain available. Pairing and transfer protocols are experimental and not independently audited. Discovery may be blocked by router client isolation. Per-file progress is shown for the latest active file; no pause or resume yet.
+
+## Bluetooth to Wi-Fi handoff
+Start Receive and approve Bluetooth discoverability. On Send, tap Find nearby via Bluetooth and select the receiving phone or tablet (device list can include non-FluxLink devices). Compare the eight-digit pairing code on both screens. The receiver requests an Android local-only hotspot; credentials and transfer secret are encrypted in the authenticated pairing session. On the sender, accept Android's Wi-Fi connection confirmation. File sockets are bound to the requested network. Stop receiving to close the app-created hotspot. No internet or root is required. Android chooses hotspot band and may refuse if tethering is already active; use existing manual 6 GHz hotspot and Wi-Fi discovery as fallback. This feature is experimental and requires physical device testing.
