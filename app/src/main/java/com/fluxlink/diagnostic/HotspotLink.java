@@ -176,7 +176,7 @@ final class HotspotLink {
      });
     }
     @Override public void onUnavailable(){a.main.post(()->{if(token==joinGeneration){failJoin("Wi-Fi connection declined or unavailable.");}});}
-    @Override public void onLost(Network n){a.main.post(()->{if(token==joinGeneration){network=null;a.pairing.set(false);status("Hotspot connection lost. Select receiver again.");a.lost();}});}
+    @Override public void onLost(Network n){a.main.post(()->{if(token==joinGeneration){releaseNetwork();a.pairing.set(false);status("Hotspot connection lost. Select receiver again.");a.say("Bluetooth sender: Wi-Fi network lost");a.lost();}});}
    };
    cm.requestNetwork(req,callback,45000);
    a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){failJoin("Hotspot connection timed out. Retry.");}},60000);
