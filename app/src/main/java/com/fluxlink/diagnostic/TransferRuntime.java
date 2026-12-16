@@ -6,6 +6,9 @@ import android.net.*;
 import android.net.wifi.*;
 import android.os.*;
 import java.io.*;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.InterfaceAddress;
 import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
@@ -28,6 +31,7 @@ final class TransferRuntime {
  private volatile WeakReference<MainActivity> screen=new WeakReference<>(null);
  String sendMessage="Nothing sending yet",receiveMessage="Waiting for a connection",btMessage="Bluetooth finds devices even without shared Wi-Fi.",btReceiveMessage="Bluetooth will arrange a private hotspot when a sender connects.";
  String selected="No receiver selected",ip="",key="";
+ final ArrayList<Uri> sharedFiles=new ArrayList<>();
  List<String> alternatives=Collections.emptyList();
  String lastSendProgress="",lastReceiveProgress="";
  private final ArrayDeque<String> log=new ArrayDeque<>();
