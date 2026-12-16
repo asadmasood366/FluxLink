@@ -37,7 +37,7 @@ final class HotspotLink {
    finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
   }catch(IOException e){if(server==ss){server=null;try{ss.close();}catch(IOException ignored){}receiverStatus("Bluetooth listener stopped: "+e.getMessage());}break;}});
  }
- static OutputStream packetOutput(BluetoothSocket socket)throws IOException{OutputStream out=socket.getOutputStream();int limit=Math.max(1,Math.min(512,socket.getMaxTransmitPacketSize()));return new OutputStream(){public void write(int v)throws IOException{out.write(v);}public void write(byte[] data,int off,int len)throws IOException{while(len>0){int n=Math.min(limit,len);out.write(data,off,n);off+=n;len-=n;}}public void flush()throws IOException{out.flush();}};}
+ static OutputStream packetOutput(BluetoothSocket socket)throws IOException{OutputStream out=socket.getOutputStream();int reported=socket.getMaxTransmitPacketSize();int limit=reported>0?Math.min(512,reported):256;return new OutputStream(){public void write(int v)throws IOException{out.write(v);}public void write(byte[] data,int off,int len)throws IOException{while(len>0){int n=Math.min(limit,len);out.write(data,off,n);off+=n;len-=n;}}public void flush()throws IOException{out.flush();}};}
  static void closeSocket(BluetoothSocket s){try{s.close();}catch(IOException ignored){}}
  byte[] safePayload(int peerCaps)throws Exception{
   try{byte[] result=payload(peerCaps);a.context.getSharedPreferences("flux_runtime",0).edit().putInt("lastHotspotPeerCaps",peerCaps).apply();return result;}catch(Exception e){
@@ -71,7 +71,7 @@ final class HotspotLink {
   int desired=preferredBand(peerCaps);
   if(starting&&preparing!=null){
    CompletableFuture<byte[]> wait=preparing;
-   wait.whenComplete((data,error)->a.main.post(()->{if(error!=null){result.completeExceptionally(error);return;}prepare(peerCaps,result);}));
+   wait.whenComplete((data,error)->a.main.post(()->{if(error!=null){a.say("Bluetooth receiver: retrying hotspot after early preparation failure");}prepare(peerCaps,result);}));
    return;
   }
   if(reservation!=null){
@@ -163,10 +163,10 @@ final class HotspotLink {
     @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){
      if(ready||closed||token!=joinGeneration)return;
      ArrayList<String> candidates=new ArrayList<>();
-     for(String ip:ips.split(","))if(validIp(ip))for(LinkAddress la:lp.getLinkAddresses())if(la.getAddress() instanceof Inet4Address&&sameSubnet(la,ip)&&!la.getAddress().getHostAddress().equals(ip)){candidates.add(ip);break;}
      for(RouteInfo route:lp.getRoutes())if(route.hasGateway()&&route.getGateway() instanceof Inet4Address)candidates.add(route.getGateway().getHostAddress());
+     for(String ip:ips.split(","))if(validIp(ip))for(LinkAddress la:lp.getLinkAddresses())if(la.getAddress() instanceof Inet4Address&&sameSubnet(la,ip)&&!la.getAddress().getHostAddress().equals(ip)){candidates.add(ip);break;}
      if(candidates.isEmpty())return;ready=true;network=n;
-     worker.submit(()->{String found=null;for(int attempt=0;attempt<3&&found==null;attempt++){for(String ip:new LinkedHashSet<>(candidates)){if(closed||token!=joinGeneration)return;if(a.files.direct.supported(ip,"",key,n,new java.util.concurrent.atomic.AtomicBoolean(false))){found=ip;break;}}if(found==null&&attempt<2)try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();return;}}
+     worker.submit(()->{String found=null;for(int attempt=0;attempt<3&&found==null;attempt++){if(closed||token!=joinGeneration)return;found=fastReachability(n,candidates,key,token);if(found==null&&attempt<2)try{Thread.sleep(350);}catch(InterruptedException e){Thread.currentThread().interrupt();return;}}
       String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){failJoin("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");return;}a.say("Bluetooth sender: connection ready after "+(SystemClock.elapsedRealtime()-connectStarted)+" ms");a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
      });
     }
@@ -176,6 +176,19 @@ final class HotspotLink {
    cm.requestNetwork(req,callback,45000);
    a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){failJoin("Hotspot connection timed out. Retry.");}},60000);
   }catch(Exception e){failJoin("Could not join hotspot: "+Nearby.describe(e));}
+ }
+ boolean checkAddress(Network n,String ip,byte[] key,int token){
+  try(Socket socket=n.getSocketFactory().createSocket()){
+   if(closed||token!=joinGeneration)return false;
+   ScheduledFuture<?> deadline=timer.schedule(()->{try{socket.close();}catch(IOException ignored){}},2400,TimeUnit.MILLISECONDS);
+   try{socket.connect(new InetSocketAddress(ip,FileTransfer.PORT),1500);FileTransfer.Session session=new FileTransfer.Session(socket,key,true);socket.setSoTimeout(1500);byte[] header=FileTransfer.header(DirectFiles.CMD,-4);session.write(header,header.length);session.flush();a.files.direct.command(session,0,"","",0);DirectFiles.requireAck(session);return true;}finally{deadline.cancel(false);}
+  }catch(Exception e){return false;}
+ }
+ String fastReachability(Network n,List<String> candidates,byte[] key,int token){
+  ArrayList<String> unique=new ArrayList<>(new LinkedHashSet<>(candidates));if(unique.size()>4)unique=new ArrayList<>(unique.subList(0,4));
+  CompletionService<String> results=new ExecutorCompletionService<>(worker);List<Future<String>> tasks=new ArrayList<>();
+  for(String ip:unique)tasks.add(results.submit(()->checkAddress(n,ip,key,token)?ip:null));
+  long end=SystemClock.elapsedRealtime()+2600;try{for(int i=0;i<tasks.size();i++){long left=end-SystemClock.elapsedRealtime();if(left<=0)break;Future<String> done=results.poll(left,TimeUnit.MILLISECONDS);if(done==null)break;String ip=done.get();if(ip!=null)return ip;}}catch(InterruptedException e){Thread.currentThread().interrupt();}catch(Exception ignored){}finally{for(Future<String> t:tasks)t.cancel(true);}return null;
  }
  void failJoin(String message){a.pairing.set(false);releaseNetwork();a.selected="Connection failed • tap device to retry";status(message);a.say(message);a.ui(v->{v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();if(v.foreground&&v.page==1){v.automaticBle(false);v.scanNearby();}});}
  static boolean validIp(String ip){try{return ip.matches("[0-9.]+")&&InetAddress.getByName(ip) instanceof Inet4Address&&ip.split("\\.").length==4;}catch(Exception e){return false;}}
