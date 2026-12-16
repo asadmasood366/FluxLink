@@ -6,6 +6,13 @@ import android.content.pm.PackageManager;
 import android.net.wifi.*;
 import android.net.*;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.content.res.ColorStateList;
+import com.google.zxing.*;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.integration.android.*;
 import android.provider.Settings;
 import android.net.wifi.p2p.*;
 import android.view.*;
@@ -17,65 +24,65 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 public class MainActivity extends Activity {
- LinearLayout ui,peers; TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; Updater updater; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
+ LinearLayout ui,peers,root,nav,nearbyList,manualPanel; FrameLayout content; ScrollView[] pages=new ScrollView[5]; TextView[] tabs=new TextView[4]; int page=0; TextView sendStatus,receiveStatus,receiveToggle,selectedStatus,homeStatus,scanStatus; ProgressBar sendProgress,receiveProgress; ImageView qr; EditText sendIp,sendKey; Nearby nearby; boolean receiving=false,scanning=false; final AtomicBoolean cancelled=new AtomicBoolean(); final int BG=0xff0b111b,CARD=0xff162131,INK=0xffedf4ff,MUTED=0xff9baec4,ACCENT=0xff60e6c0; String deviceName; TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; Updater updater; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
  WifiP2pManager mgr; WifiP2pManager.Channel ch;
  boolean registered=false; volatile ServerSocket server;
  final int PORT=47631, MAGIC=0x464c3031;
  final ExecutorService pool=Executors.newCachedThreadPool();
  final AtomicBoolean running=new AtomicBoolean();
  final Set<Socket> active=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
- void say(String s){runOnUiThread(()->{if(!isDestroyed())log.append(s+"\n");});}
- void button(String s,Runnable r){Button x=new Button(this);x.setText(s);x.setAllCaps(false);ui.addView(x);x.setOnClickListener(v->r.run());}
- void section(String s){TextView t=new TextView(this);t.setText(s);t.setTextSize(18);t.setTextColor(Color.rgb(85,220,180));t.setPadding(0,24,0,8);ui.addView(t);}
- EditText field(String hint){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);ui.addView(e);return e;}
+ int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+.5f);}
+ GradientDrawable bg(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
+ TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+ LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);return l;}
+ void add(LinearLayout parent,View child,int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(top);parent.addView(child,lp);}
+ void say(String s){runOnUiThread(()->{if(isDestroyed())return;log.append(s+"\n");if(log.length()>20000)log.setText(log.getText().subSequence(log.length()-16000,log.length()));
+  if(s.startsWith("Sending ")||s.startsWith("Sent and verified ")||s.startsWith("Send failed")||s.startsWith("File queue"))updateProgress(s,sendStatus,sendProgress);
+  if(s.startsWith("Receiving ")||s.startsWith("Saved Downloads")||s.startsWith("File receive failed"))updateProgress(s,receiveStatus,receiveProgress);
+ });}
+ void updateProgress(String s,TextView label,ProgressBar bar){if(label==null)return;label.setText(s);if(s.startsWith("Sent and verified")||s.startsWith("Saved Downloads")){bar.setIndeterminate(false);bar.setProgress(100);}else if(s.contains("failed")||s.startsWith("File queue")){bar.setIndeterminate(false);}else{java.util.regex.Matcher m=java.util.regex.Pattern.compile("([0-9.]+) MB / ([0-9.]+) MB").matcher(s);if(m.find()){double total=Double.parseDouble(m.group(2));bar.setIndeterminate(total<=0);if(total>0)bar.setProgress((int)Math.min(100,100*Double.parseDouble(m.group(1))/total));}else bar.setIndeterminate(true);}}
+ TextView actionButton(LinearLayout parent,String s,boolean primary,Runnable r){TextView v=text(s,16,primary?BG:INK,true);v.setGravity(Gravity.CENTER);v.setPadding(dp(16),dp(15),dp(16),dp(15));v.setBackground(bg(primary?ACCENT:CARD,15));v.setClickable(true);v.setFocusable(true);v.setOnClickListener(w->r.run());add(parent,v,10);return v;}
+ void button(String s,Runnable r){actionButton(ui,s,false,r);}
+ void section(String s){TextView t=text(s,18,INK,true);add(ui,t,24);}
+ void desc(String s){TextView t=text(s,14,MUTED,false);t.setLineSpacing(dp(3),1);add(ui,t,6);}
+ void heading(String s,String sub){add(ui,text(s,29,INK,true),8);desc(sub);}
+ EditText field(String hint){EditText e=new EditText(this);e.setSingleLine(true);e.setTextColor(INK);e.setHintTextColor(MUTED);e.setTextSize(15);e.setHint(hint);e.setPadding(dp(14),dp(12),dp(14),dp(12));e.setBackground(bg(CARD,12));add(ui,e,10);return e;}
  String val(EditText e){return e.getText().toString().trim();}
+ void card(String title,String sub,Runnable r){LinearLayout card=column();card.setPadding(dp(18),dp(20),dp(18),dp(20));card.setBackground(bg(CARD,20));add(card,text(title+"  ›",21,INK,true),0);add(card,text(sub,14,MUTED,false),7);add(ui,card,12);card.setClickable(true);card.setFocusable(true);card.setOnClickListener(v->r.run());}
+ void newPage(int n){ScrollView s=new ScrollView(this);s.setFillViewport(true);ui=column();ui.setPadding(dp(20),dp(12),dp(20),dp(30));s.addView(ui);pages[n]=s;content.addView(s);s.setVisibility(View.GONE);}
+ void showPage(int n){page=n;for(int k=0;k<pages.length;k++)pages[k].setVisibility(k==n?View.VISIBLE:View.GONE);for(int k=0;k<4;k++){boolean on=k==n||(n==4&&k==3);tabs[k].setTextColor(on?ACCENT:MUTED);tabs[k].setBackground(bg(on?CARD:BG,12));}if(n==1)scanNearby();if(n==2)updateReceive();if(n==0)refreshHome();}
+ void refreshHome(){if(homeStatus!=null)homeStatus.setText((Nearby.addresses().isEmpty()?"Connect to Wi-Fi or hotspot":"Local network ready")+"  •  "+(receiving?"Receiving enabled":"Ready to share"));}
+ ProgressBar progress(LinearLayout parent){ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(100);p.setProgressTintList(ColorStateList.valueOf(ACCENT));p.setProgressBackgroundTintList(ColorStateList.valueOf(CARD));add(parent,p,10);return p;}
+ void makeHome(){newPage(0);heading("Share at speed.","Private file sharing across your devices.");homeStatus=text("",14,ACCENT,true);add(ui,homeStatus,16);card("↑  Send files","Find a nearby device or scan its QR code.",()->showPage(1));card("↓  Receive files","Make this device available to receive.",()->showPage(2));card("⚡  Speed Lab","Benchmark and fine-tune your connection.",()->showPage(4));card("Settings","Device name, updates and network options.",()->showPage(3));}
+ void makeSend(){newPage(1);heading("Send","Connect to the same Wi-Fi or hotspot.");scanStatus=text("Looking for receivers…",14,MUTED,false);add(ui,scanStatus,18);nearbyList=column();add(ui,nearbyList,4);actionButton(ui,"Refresh nearby devices",false,this::scanNearby);actionButton(ui,"Scan receiver QR",true,()->{new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Scan the receiving device's FluxLink QR").setBeepEnabled(false).setOrientationLocked(false).initiateScan();});selectedStatus=text("No receiver selected",15,ACCENT,true);add(ui,selectedStatus,22);actionButton(ui,"Choose files",true,this::pickFiles);actionButton(ui,"Manual connection",false,()->manualPanel.setVisibility(manualPanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));LinearLayout original=ui;manualPanel=column();add(ui,manualPanel,8);ui=manualPanel;sendIp=field("Receiver IP address");sendKey=field("Receiver pairing code");manualPanel.setVisibility(View.GONE);ui=original;section("Transfer");sendStatus=text("Nothing sending yet",15,MUTED,false);add(ui,sendStatus,6);sendProgress=progress(ui);actionButton(ui,"Cancel sending",false,()->{cancelled.set(true);transfers.cancelSending();sendStatus.setText("Cancellation requested");});}
+ void makeReceive(){newPage(2);heading("Receive","Allow another FluxLink device to find you.");receiveToggle=actionButton(ui,"Start receiving",true,this::toggleReceiver);pairDisplay=text("",14,MUTED,false);pairDisplay.setTextIsSelectable(true);add(ui,pairDisplay,12);qr=new ImageView(this);qr.setAdjustViewBounds(true);qr.setScaleType(ImageView.ScaleType.FIT_CENTER);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(220),dp(220));lp.gravity=Gravity.CENTER_HORIZONTAL;lp.topMargin=dp(16);ui.addView(qr,lp);qr.setVisibility(View.GONE);actionButton(ui,"Copy connection details",false,()->{if(transfers.secret!=null)((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("FluxLink connection",qrPayload()));else toast("Start receiving first");});section("Incoming transfer");receiveStatus=text("Waiting for a connection",15,MUTED,false);add(ui,receiveStatus,6);receiveProgress=progress(ui);desc("Files are saved in Downloads / FluxLink.");}
+ void makeSettings(){newPage(3);heading("Settings","Manage this device and FluxLink.");section("Your device");EditText name=field("Device name");name.setText(deviceName);actionButton(ui,"Save device name",false,()->{String n=Nearby.clean(val(name));if(receiving){toast("Stop receiving before changing name");return;}deviceName=n;getPreferences(0).edit().putString("name",n).apply();nearby.close();nearby=new Nearby(n,()->transfers.secret,this::approve,this::say);toast("Device name saved");});section("App updates");TextView updateStatus=text("",15,MUTED,false);add(ui,updateStatus,8);updater=new Updater(this,updateStatus,()->running.get()||server!=null||transfers.listener!=null);updateStatus.setText("Installed "+updater.current());Switch automatic=new Switch(this);automatic.setText("Automatic update checks");automatic.setTextColor(INK);automatic.setChecked(updater.automatic());add(ui,automatic,12);automatic.setOnCheckedChangeListener((v,on)->updater.automatic(on));button("Check for updates now",()->updater.check(true));button("Download available update",()->updater.download());button("Install downloaded update",()->updater.installDownloaded());section("Connections");button("Open hotspot settings",()->{try{startActivity(new Intent("android.settings.TETHER_SETTINGS"));}catch(Exception e){startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));}});button("Speed Lab / advanced tools",()->showPage(4));}
+ void makeLab(){newPage(4);heading("Speed Lab","Experimental network diagnostics. Not needed for sharing.");button("Back to settings",()->showPage(3));section("Benchmark");button("Start benchmark receiver",this::startServer);button("Stop benchmark receiver",this::stopServer);a=field("Destination A IPv4");localA=field("Source A IPv4 (optional)");b=field("Destination B IPv4 (dual test)");localB=field("Source B IPv4 (dual test)");button("Find gateway / direct group owner",this::suggestAddresses);seconds=new Spinner(this);ArrayAdapter<String> durations=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"10 seconds","30 seconds","60 seconds"});seconds.setAdapter(durations);add(ui,seconds,12);button("Auto tune • 1, 2, 4, 8 streams",()->test(false,0));for(int n:new int[]{1,2,4,8,16})button("Benchmark A • "+n+" stream(s)",()->test(false,n));button("Benchmark A+B • 2 streams each",()->test(true,2));section("Wi-Fi Direct");button("Show network interfaces",this::info);button("Discover Wi-Fi Direct peers",()->{if(permit()&&mgr!=null)mgr.discoverPeers(ch,action("Discovery"));});button("Refresh peers / group info",()->{if(permit())refresh();});button("Create direct group • automatic channel",()->create(0));button("Create 5 GHz direct group",()->create(2));button("Create 6 GHz direct group • try channels",()->create(3));button("5 GHz channel options",()->chooseFrequency(false));button("6 GHz channel options (experimental)",()->chooseFrequency(true));button("Remove direct group",()->{if(permit()&&mgr!=null)mgr.removeGroup(ch,action("Remove group"));});peers=column();add(ui,peers,8);section("Results / activity log");button("Clear log",()->log.setText(""));add(ui,log,8);}
  @Override public void onCreate(Bundle state){
-  super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-  ScrollView sc=new ScrollView(this);ui=new LinearLayout(this);ui.setOrientation(1);
-  ui.setPadding(24,64,24,48);sc.addView(ui);setContentView(sc);
-  TextView title=new TextView(this);title.setText("FluxLink\nLocal file sharing + speed lab");title.setTextSize(22);ui.addView(title);
-  log=new TextView(this);log.setTextIsSelectable(true);transfers=new FileTransfer(getContentResolver(),this::say);
-  section("App updates");
-  TextView updateStatus=new TextView(this);ui.addView(updateStatus);
-  updater=new Updater(this,updateStatus,()->running.get()||server!=null||transfers.listener!=null);
-  updateStatus.setText("Installed "+updater.current());
-  CheckBox automatic=new CheckBox(this);automatic.setText("Automatically check for updates when opened");automatic.setChecked(updater.automatic());ui.addView(automatic);automatic.setOnCheckedChangeListener((v,on)->updater.automatic(on));
-  button("Check for updates now",()->updater.check(true));
-  button("Download available update",()->updater.download());
-  button("Install downloaded update",()->updater.installDownloaded());
-  section("File sharing");
-  button("Start secure file receiver",()->{try{String code=transfers.start();pairDisplay.setText(code);say("File receiver ready on port 47632");info();}catch(Exception e){say(e.toString());}});
-  pairDisplay=new TextView(this);pairDisplay.setText("Receiver pairing code appears here");pairDisplay.setTextIsSelectable(true);ui.addView(pairDisplay);
-  button("Copy receiver pairing code",()->{if(transfers.secret!=null)((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("FluxLink pairing",FileTransfer.encode(transfers.secret)));});
-  button("Stop / cancel file transfers",()->{transfers.stop();pairDisplay.setText("Receiver stopped");});
-  pair=field("Receiver pairing code (paste from other device)");
-  button("Choose and send files to Destination A",this::pickFiles);
-  button("Find receiver addresses / Wi-Fi gateway",this::suggestAddresses);
-  button("Open system hotspot settings",()->{try{startActivity(new Intent("android.settings.TETHER_SETTINGS"));}catch(Exception e){startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));}});
-  section("Connection setup");
+  super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+  root=column();root.setBackgroundColor(BG);if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets safe=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());v.setPadding(safe.left,safe.top,safe.right,safe.bottom);return insets;});if(Build.VERSION.SDK_INT<30)root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
+  setContentView(root);root.requestApplyInsets();TextView brand=text("FLUXLINK",18,ACCENT,true);brand.setLetterSpacing(.14f);brand.setPadding(dp(20),dp(12),dp(20),dp(6));root.addView(brand);content=new FrameLayout(this);root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+  nav=new LinearLayout(this);nav.setPadding(dp(8),dp(5),dp(8),dp(8));root.addView(nav);String[] names={"⌂\nHome","↑\nSend","↓\nReceive","⚙\nSettings"};for(int k=0;k<4;k++){final int n=k;TextView tab=text(names[k],14,MUTED,true);tab.setGravity(Gravity.CENTER);tab.setPadding(0,dp(7),0,dp(7));tab.setOnClickListener(v->showPage(n));nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));tabs[k]=tab;}
+  log=text("",13,MUTED,false);log.setTextIsSelectable(true);transfers=new FileTransfer(getContentResolver(),this::say);deviceName=Nearby.clean(getPreferences(0).getString("name",Build.MODEL));nearby=new Nearby(deviceName,()->transfers.secret,this::approve,this::say);
   mgr=(WifiP2pManager)getSystemService(WIFI_P2P_SERVICE);if(mgr!=null)ch=mgr.initialize(this,getMainLooper(),null);
-  button("Show network interfaces",this::info);
-  button("Discover Wi-Fi Direct peers",()->{if(permit()&&mgr!=null)mgr.discoverPeers(ch,action("Discovery"));});
-  button("Refresh peers / group info",()->{if(permit())refresh();});
-  button("Create direct group • automatic channel",()->create(0));
-  button("Create 5 GHz direct group",()->create(2));
-  button("Create 6 GHz direct group • try channels",()->create(3));
-  button("5 GHz channel options",()->chooseFrequency(false));
-  button("6 GHz channel options (experimental)",()->chooseFrequency(true));
-  button("Remove direct group",()->{if(permit()&&mgr!=null)mgr.removeGroup(ch,action("Remove group"));});
-  peers=new LinearLayout(this);peers.setOrientation(1);ui.addView(peers);
-  section("Network speed lab");
-  button("Start benchmark receiver (port 47631)",this::startServer);button("Stop receiver",this::stopServer);
-  a=field("Destination A IPv4");localA=field("Source A IPv4 (optional)");
-  b=field("Destination B IPv4 (dual test)");localB=field("Source B IPv4 (dual test)");
-  seconds=new Spinner(this);ArrayAdapter<String> durations=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"10 seconds","30 seconds","60 seconds"});seconds.setAdapter(durations);ui.addView(seconds);
-  button("Auto tune • compare 1, 2, 4, 8 streams",()->test(false,0));
-  for(int n:new int[]{1,2,4,8,16})button("Benchmark A • "+n+" stream(s)",()->test(false,n));
-  button("Benchmark A+B • 2 streams each",()->test(true,2));
-  button("Clear log",()->log.setText(""));section("Results / progress");ui.addView(log);
+  makeHome();makeSend();makeReceive();makeSettings();makeLab();showPage(0);
   if(mgr!=null){IntentFilter f=new IntentFilter();f.addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION);f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);else registerReceiver(receiver,f);registered=true;}
   permit();info();
  }
+ void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+ void toggleReceiver(){if(receiving){nearby.stop();transfers.stop();receiving=false;updateReceive();receiveStatus.setText("Receiver stopped");refreshHome();return;}try{transfers.start();nearby.start();receiving=true;receiveStatus.setText("Waiting for a sender");receiveProgress.setProgress(0);updateReceive();refreshHome();}catch(Exception e){nearby.stop();transfers.stop();receiving=false;updateReceive();toast("Unable to start receiver: "+e.getMessage());}}
+ String qrPayload(){return "FLUX4|"+String.join(",",Nearby.addresses())+"|"+FileTransfer.encode(transfers.secret);}
+ void updateReceive(){receiveToggle.setText(receiving?"Stop receiving":"Start receiving");receiveToggle.setBackground(bg(receiving?CARD:ACCENT,15));receiveToggle.setTextColor(receiving?INK:BG);
+  if(!receiving||transfers.secret==null){qr.setVisibility(View.GONE);pairDisplay.setText("Start receiving to show your QR and connection details.");return;}List<String> ips=Nearby.addresses();pairDisplay.setText(deviceName+"\n"+(ips.isEmpty()?"No local IPv4 address":String.join("  •  ",ips))+"\nManual code: "+FileTransfer.encode(transfers.secret));
+  try{BitMatrix m=new MultiFormatWriter().encode(qrPayload(),BarcodeFormat.QR_CODE,512,512);Bitmap bmp=Bitmap.createBitmap(512,512,Bitmap.Config.ARGB_8888);int[] px=new int[512*512];for(int y=0;y<512;y++)for(int x=0;x<512;x++)px[y*512+x]=m.get(x,y)?0xff000000:0xffffffff;bmp.setPixels(px,0,512,0,0,512,512);qr.setImageBitmap(bmp);qr.setVisibility(View.VISIBLE);}catch(Exception e){qr.setVisibility(View.GONE);}
+ }
+ List<String> gateways(){List<String> result=new ArrayList<>();try{ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);for(Network net:cm.getAllNetworks()){NetworkCapabilities caps=cm.getNetworkCapabilities(net);if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;LinkProperties lp=cm.getLinkProperties(net);if(lp!=null)for(RouteInfo route:lp.getRoutes())if(route.isDefaultRoute()&&route.getGateway() instanceof Inet4Address)result.add(route.getGateway().getHostAddress());}}catch(Exception ignored){}return result;}
+ void scanNearby(){if(scanning||isDestroyed())return;scanning=true;scanStatus.setText("Looking for nearby receivers…");nearbyList.removeAllViews();List<String> extra=gateways();if(ip(val(sendIp)))extra.add(val(sendIp));extra.add("192.168.49.1");pool.submit(()->{try{List<Nearby.Peer> found=Nearby.discover(extra);runOnUiThread(()->{if(isDestroyed())return;scanning=false;scanStatus.setText(found.isEmpty()?"No receivers found. Start Receive on the other device, or scan its QR.":found.size()+" nearby connection(s)");for(Nearby.Peer peer:found)actionButton(nearbyList,peer.name+"  ›\n"+peer.ip,false,()->pairWith(peer));});}catch(Exception e){runOnUiThread(()->{scanning=false;scanStatus.setText("Discovery unavailable. Scan QR or use manual connection.");});}});}
+ boolean approve(String other,String code)throws Exception{CompletableFuture<Boolean> answer=new CompletableFuture<>();runOnUiThread(()->{if(isFinishing()||isDestroyed()){answer.complete(false);return;}new AlertDialog.Builder(this).setTitle("Connect with "+other+"?").setMessage("Compare this code on BOTH screens:\n\n"+code+"\n\nOnly approve if both codes match.").setPositiveButton("Codes match",(d,w)->answer.complete(true)).setNegativeButton("Decline",(d,w)->answer.complete(false)).setOnCancelListener(d->answer.complete(false)).show();});try{return answer.get(55,TimeUnit.SECONDS);}catch(TimeoutException e){return false;}}
+ void pairWith(Nearby.Peer peer){if(running.get()||!pairingUi.compareAndSet(false,true)){toast("Another operation is active");return;}selectedStatus.setText("Connecting to "+peer.name+"…");pool.submit(()->{try{byte[] k=nearby.pair(peer.ip,this::approve);runOnUiThread(()->{if(isDestroyed())return;sendIp.setText(peer.ip);sendKey.setText(FileTransfer.encode(k));selectedStatus.setText("Connected to "+peer.name+"  ✓");pickFiles();});}catch(Exception e){runOnUiThread(()->{selectedStatus.setText("Connection declined or unavailable. Try QR.");toast("Pairing: "+e.getMessage());});}finally{pairingUi.set(false);}});}
+ final AtomicBoolean pairingUi=new AtomicBoolean();
+ void readQr(String raw){try{String[] parts=raw.split("\\|",-1);if(parts.length!=3||!parts[0].equals("FLUX4"))throw new Exception("Not a FluxLink QR");FileTransfer.decode(parts[2]);String choice="";for(String ip:parts[1].split(","))if(ip(ip)){if(choice.isEmpty())choice=ip;if(!bestSource(ip).isEmpty()){choice=ip;break;}}if(choice.isEmpty())throw new Exception("No receiver address");sendIp.setText(choice);sendKey.setText(parts[2]);selectedStatus.setText("Receiver paired  ✓");pickFiles();}catch(Exception e){toast("Invalid connection QR: "+e.getMessage());}}
+ @Override public void onBackPressed(){if(page!=0)showPage(0);else super.onBackPressed();}
  boolean permit(){String p=Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":"android.permission.ACCESS_FINE_LOCATION";if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{p},1);return false;}return true;}
  final BroadcastReceiver receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(permit())refresh();}};
  WifiP2pManager.ActionListener action(String s){return new WifiP2pManager.ActionListener(){public void onSuccess(){say(s+": accepted");}public void onFailure(int reason){say(s+": failed (code "+reason+")");}};}
@@ -106,14 +113,15 @@ public class MainActivity extends Activity {
  void showAddresses(Set<String> opts){if(opts.isEmpty()){say("No gateway or direct group owner found; enter peer IPv4 manually.");return;}String[] list=opts.toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Possible receiver addresses (confirm on receiver)").setItems(list,(d,i)->{a.setText(list[i]);localA.setText(bestSource(list[i]));}).show();}
  String bestSource(String dest){try{byte[] target=InetAddress.getByName(dest).getAddress();int best=-1;String result="";for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces())){if(!ni.isUp()||ni.isLoopback())continue;for(InterfaceAddress ia:ni.getInterfaceAddresses()){if(!(ia.getAddress() instanceof Inet4Address))continue;byte[] source=ia.getAddress().getAddress();int prefix=ia.getNetworkPrefixLength();if(prefix<1||prefix>32)continue;boolean match=true;for(int k=0;k<prefix;k++)if(((source[k/8]^target[k/8])&(1<<(7-k%8)))!=0){match=false;break;}if(match&&prefix>best){best=prefix;result=ia.getAddress().getHostAddress();}}}return result;}catch(Exception e){return "";}}
  void pickFiles(){
-  if(!ip(val(a))){say("Enter receiver IP in Destination A first");return;}try{FileTransfer.decode(val(pair));}catch(Exception e){say("Enter receiver pairing code first");return;}
+  if(!ip(val(sendIp))){toast("Select a receiver or scan its QR first");return;}try{FileTransfer.decode(val(sendKey));}catch(Exception e){toast("Pair with receiver first");return;}if(running.get()){toast("Another transfer or benchmark is running");return;}
   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,77);
  }
- @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req!=77||result!=RESULT_OK||data==null)return;
-  List<Uri> files=new ArrayList<>();if(data.getClipData()!=null){for(int j=0;j<data.getClipData().getItemCount();j++)files.add(data.getClipData().getItemAt(j).getUri());}else if(data.getData()!=null)files.add(data.getData());
-  String dst=val(a),src=val(localA);if(src.isEmpty())src=bestSource(dst);final String source=src;byte[] key;try{key=FileTransfer.decode(val(pair));}catch(Exception e){say("Invalid pairing code");return;}
-  if(!running.compareAndSet(false,true)){say("Another transfer or benchmark is running");return;}
-  pool.submit(()->{ExecutorService lanes=Executors.newFixedThreadPool(Math.max(1,Math.min(preferredStreams,4)));try{List<Future<?>> jobs=new ArrayList<>();for(Uri uri:files)jobs.add(lanes.submit(()->{try{transfers.send(uri,dst,source,key);}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue finished; check verified results above.");}catch(Exception e){say(e.toString());}finally{lanes.shutdownNow();running.set(false);}});
+ @Override protected void onActivityResult(int req,int result,Intent data){IntentResult scan=IntentIntegrator.parseActivityResult(req,result,data);if(scan!=null){if(scan.getContents()!=null)readQr(scan.getContents());return;}super.onActivityResult(req,result,data);if(req!=77||result!=RESULT_OK||data==null)return;
+  List<Uri> files=new ArrayList<>();if(data.getClipData()!=null){for(int j=0;j<data.getClipData().getItemCount();j++)files.add(data.getClipData().getItemAt(j).getUri());}else if(data.getData()!=null)files.add(data.getData());if(files.isEmpty())return;
+  String dst=val(sendIp);final String source=bestSource(dst);byte[] key;try{key=FileTransfer.decode(val(sendKey));}catch(Exception e){toast("Invalid pairing code");return;}
+  if(!running.compareAndSet(false,true)){toast("Another transfer or benchmark is running");return;}
+  cancelled.set(false);sendStatus.setText("Sending "+files.size()+" file(s)…");sendProgress.setIndeterminate(true);
+  pool.submit(()->{ExecutorService lanes=Executors.newFixedThreadPool(Math.max(1,Math.min(preferredStreams,4)));AtomicInteger ok=new AtomicInteger();try{List<Future<?>> jobs=new ArrayList<>();for(Uri uri:files)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{transfers.send(uri,dst,source,key);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> job:jobs)job.get();say("File queue: "+ok.get()+"/"+files.size()+" verified"+(cancelled.get()?" • cancelled":""));}catch(Exception e){say("Send failed: "+e.getMessage());}finally{lanes.shutdownNow();running.set(false);}});
  }
  void refresh(){if(mgr==null)return;try{
   mgr.requestPeers(ch,list->{peers.removeAllViews();for(WifiP2pDevice d:list.getDeviceList()){Button btn=new Button(this);btn.setText("Connect: "+d.deviceName);peers.addView(btn);btn.setOnClickListener(v->{WifiP2pConfig cfg=new WifiP2pConfig();cfg.deviceAddress=d.deviceAddress;mgr.connect(ch,cfg,action("Connect"));});}});
@@ -148,6 +156,6 @@ public class MainActivity extends Activity {
   boolean counted=false;
   try(Socket s=new Socket()){if(!src.isEmpty())s.bind(new InetSocketAddress(src,0));s.setSendBufferSize(1024*1024);s.connect(new InetSocketAddress(dst,PORT),5000);s.setSoTimeout(75000);DataOutputStream out=new DataOutputStream(s.getOutputStream());out.writeInt(MAGIC);byte[] buf=new byte[256*1024];new Random().nextBytes(buf);ready.countDown();counted=true;go.await();while(System.nanoTime()<deadline.get()&&!Thread.currentThread().isInterrupted())out.write(buf);s.shutdownOutput();return new DataInputStream(s.getInputStream()).readLong();}finally{if(!counted)ready.countDown();}
  }
- @Override protected void onResume(){super.onResume();if(updater!=null)updater.autoCheck();}
- @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(transfers!=null)transfers.close();stopServer();if(registered)unregisterReceiver(receiver);pool.shutdownNow();super.onDestroy();}
+ @Override protected void onResume(){super.onResume();if(updater!=null)updater.autoCheck();if(page==0)refreshHome();if(page==2)updateReceive();}
+ @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(nearby!=null)nearby.close();if(transfers!=null)transfers.close();stopServer();if(registered)unregisterReceiver(receiver);pool.shutdownNow();super.onDestroy();}
 }
