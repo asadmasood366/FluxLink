@@ -22,6 +22,7 @@ final class HotspotLink {
  volatile Network network; volatile ConnectivityManager.NetworkCallback callback;
  volatile boolean closed;
  boolean starting;
+ CompletableFuture<byte[]> preparing; int activeBand,requestedBand; boolean warming; volatile long connectStarted;
  int generation;volatile int joinGeneration;
  HotspotLink(TransferRuntime a){this.a=a;wifi=(WifiManager)a.context.getSystemService(Context.WIFI_SERVICE);cm=(ConnectivityManager)a.context.getSystemService(Context.CONNECTIVITY_SERVICE);BluetoothManager manager=(BluetoothManager)a.context.getSystemService(Context.BLUETOOTH_SERVICE);bt=manager==null?null:manager.getAdapter();}
  void status(String text){a.main.post(()->{a.btMessage=text;a.ui(v->{v.btStatus.setText(text);v.refreshDiscoveryHud();});});}
@@ -39,7 +40,7 @@ final class HotspotLink {
  static OutputStream packetOutput(BluetoothSocket socket)throws IOException{OutputStream out=socket.getOutputStream();int limit=Math.max(1,Math.min(512,socket.getMaxTransmitPacketSize()));return new OutputStream(){public void write(int v)throws IOException{out.write(v);}public void write(byte[] data,int off,int len)throws IOException{while(len>0){int n=Math.min(limit,len);out.write(data,off,n);off+=n;len-=n;}}public void flush()throws IOException{out.flush();}};}
  static void closeSocket(BluetoothSocket s){try{s.close();}catch(IOException ignored){}}
  byte[] safePayload(int peerCaps)throws Exception{
-  try{return payload(peerCaps);}catch(Exception e){
+  try{byte[] result=payload(peerCaps);a.context.getSharedPreferences("flux_runtime",0).edit().putInt("lastHotspotPeerCaps",peerCaps).apply();return result;}catch(Exception e){
    String detail=Nearby.describe(e);if(detail.length()>400)detail=detail.substring(0,400);
    a.say("Receiver hotspot startup failed: "+detail);receiverStatus("Hotspot failed: "+detail);
    ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
@@ -48,21 +49,41 @@ final class HotspotLink {
    return bytes.toByteArray();
   }
  }
+ int preferredBand(int peerCaps){
+  int common=capabilities()&peerCaps;
+  int requested=a.bandPreference==2?2:a.bandPreference==1?1:a.bandPreference==3?4:((common&4)!=0?4:(common&2)!=0?2:1);
+  return (common&requested)!=0?requested:(common&2)!=0?2:1;
+ }
+ void prewarm(){
+  if(closed||!a.receiving||!a.dedicated||reservation!=null||starting||warming||Build.VERSION.SDK_INT<36)return;
+  int previous=a.context.getSharedPreferences("flux_runtime",0).getInt("lastHotspotPeerCaps",0);
+  if(previous==0)return;
+  warming=true;worker.submit(()->{try{payload(previous);a.say("Bluetooth receiver: hotspot prepared before device selection");}catch(Exception e){a.say("Bluetooth receiver: early hotspot not available; will retry when selected");}finally{a.main.post(()->warming=false);}});
+ }
  byte[] payload(int peerCaps)throws Exception{
   CompletableFuture<byte[]> result=new CompletableFuture<>();
-  a.say("Bluetooth receiver: preparing private hotspot");a.main.post(()->{
-   if(closed||!a.receiving||a.files.secret==null){result.completeExceptionally(new IOException("Receiver stopped"));return;}
-   if(reservation!=null){completePayload(result);return;}
-   if(starting){result.completeExceptionally(new IOException("Hotspot is starting"));return;}
-   starting=true;int token=++generation;receiverStatus("Starting private Wi-Fi hotspot…");
-   int common=capabilities()&peerCaps;
-   int requested=a.bandPreference==2?2:a.bandPreference==1?1:a.bandPreference==3?4:((common&4)!=0?4:(common&2)!=0?2:1);
-   if((common&requested)==0)requested=(common&2)!=0?2:1;
-   int[] attempts=requested==4?new int[]{4,2,0}:requested==2?new int[]{2,0}:new int[]{1,0};
-   startBand(attempts,0,token,result);
-
-  });
-  try{return result.get(75,TimeUnit.SECONDS);}catch(Exception e){a.main.post(()->{if(!result.isDone()){++generation;starting=false;result.completeExceptionally(new IOException("Hotspot startup timed out"));}});throw e;}
+  a.main.post(()->prepare(peerCaps,result));
+  try{return result.get(75,TimeUnit.SECONDS);}catch(TimeoutException e){a.main.post(()->{result.completeExceptionally(new IOException("Hotspot startup timed out"));});throw e;}
+ }
+ void prepare(int peerCaps,CompletableFuture<byte[]> result){
+  if(result.isDone())return;
+  if(closed||!a.receiving||a.files.secret==null){result.completeExceptionally(new IOException("Receiver stopped"));return;}
+  int desired=preferredBand(peerCaps);
+  if(starting&&preparing!=null){
+   CompletableFuture<byte[]> wait=preparing;
+   wait.whenComplete((data,error)->a.main.post(()->{if(error!=null){result.completeExceptionally(error);return;}prepare(peerCaps,result);}));
+   return;
+  }
+  if(reservation!=null){
+   if(activeBand==0||((activeBand&peerCaps)!=0&&(activeBand==desired||requestedBand==desired))){a.say("Bluetooth receiver: reusing prepared hotspot");completePayload(result);return;}
+   if(a.files.incoming.get()>0){result.completeExceptionally(new IOException("Current hotspot is busy"));return;}
+   ++generation;WifiManager.LocalOnlyHotspotReservation old=reservation;reservation=null;activeBand=0;old.close();
+  }
+  starting=true;preparing=result;requestedBand=desired;int token=++generation;long begun=SystemClock.elapsedRealtime();receiverStatus("Starting private Wi-Fi hotspot…");
+  int[] attempts=desired==4?new int[]{4,2,0}:desired==2?new int[]{2,0}:new int[]{1,0};
+  a.main.postDelayed(()->{if(token==generation&&starting&&preparing==result){++generation;starting=false;preparing=null;result.completeExceptionally(new IOException("Android hotspot startup timed out"));}},60000);
+  result.whenComplete((data,error)->a.say("Bluetooth receiver: hotspot preparation "+(SystemClock.elapsedRealtime()-begun)+" ms"+(error==null?"":" (failed)")));
+  startBand(attempts,0,token,result);
  }
  static String hotspotError(int reason){switch(reason){case WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL:return "No available Wi-Fi channel";case WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE:return "Conflicting Wi-Fi or mobile hotspot mode; turn off an existing manual hotspot first";case WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED:return "Hotspot disallowed by Android";default:return "Android error "+reason;}}
  int capabilities(){int mask=1;try{if(wifi.is5GHzBandSupported())mask|=2;if(Build.VERSION.SDK_INT>=30&&wifi.is6GHzBandSupported()&&!Build.MODEL.equalsIgnoreCase("TB323FU"))mask|=4;}catch(Exception ignored){}return mask;}
@@ -72,9 +93,9 @@ final class HotspotLink {
   final int requested=band;
   String requestLabel=band==4?"6 GHz":band==2?"5 GHz":band==1?"2.4 GHz":"system-selected";receiverStatus("Requesting "+requestLabel+" hotspot…");a.say("Bluetooth receiver: requesting "+requestLabel+" hotspot");
   WifiManager.LocalOnlyHotspotCallback cb=new WifiManager.LocalOnlyHotspotCallback(){
-   @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;reservation=r;a.say("Bluetooth receiver: Android hotspot started");a.hotspotStarted();completePayload(result);a.ui(v->v.updateReceive());}
-   @Override public void onFailed(int reason){if(token!=generation)return;a.say("Bluetooth receiver: hotspot rejected: "+hotspotError(reason));if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;receiverStatus("Hotspot unavailable ("+reason+"). Try existing Wi-Fi.");result.completeExceptionally(new IOException("Hotspot unavailable: "+hotspotError(reason)));}
-   @Override public void onStopped(){if(token!=generation)return;starting=false;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
+   @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;preparing=null;reservation=r;activeBand=requested;a.say("Bluetooth receiver: Android hotspot started");a.hotspotStarted();completePayload(result);a.ui(v->v.updateReceive());}
+   @Override public void onFailed(int reason){if(token!=generation)return;a.say("Bluetooth receiver: hotspot rejected: "+hotspotError(reason));if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;preparing=null;receiverStatus("Hotspot unavailable ("+reason+"). Try existing Wi-Fi.");result.completeExceptionally(new IOException("Hotspot unavailable: "+hotspotError(reason)));}
+   @Override public void onStopped(){if(token!=generation)return;starting=false;preparing=null;activeBand=0;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
   };
   try{
    if(band==0){wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
@@ -83,7 +104,7 @@ final class HotspotLink {
    type.getMethod("setSsid",String.class).invoke(builder,ssid);type.getMethod("setPassphrase",String.class,int.class).invoke(builder,pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
    type.getMethod("setBand",int.class).invoke(builder,band);SoftApConfiguration config=(SoftApConfiguration)type.getMethod("build").invoke(builder);
    WifiManager.class.getMethod("startLocalOnlyHotspotWithConfiguration",SoftApConfiguration.class,java.util.concurrent.Executor.class,WifiManager.LocalOnlyHotspotCallback.class).invoke(wifi,config,a.context.getMainExecutor(),cb);
-  }catch(Exception e){a.say("Bluetooth receiver: hotspot request exception "+e.getClass().getSimpleName());if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;result.completeExceptionally(e);}
+  }catch(Exception e){a.say("Bluetooth receiver: hotspot request exception "+e.getClass().getSimpleName());if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;preparing=null;result.completeExceptionally(e);}
  }
  void completePayload(CompletableFuture<byte[]> f){
   try{
@@ -108,7 +129,7 @@ final class HotspotLink {
  }
  void connect(BluetoothDevice device,int psm){
   if(closed||a.sending.get()||!a.pairing.compareAndSet(false,true)){status("Another operation is active");return;}
-  releaseNetwork();a.ip="";a.key="";a.selected="Connecting to receiver…";a.ui(v->{v.sendIp.setText("");v.sendKey.setText("");v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();});
+  connectStarted=SystemClock.elapsedRealtime();releaseNetwork();a.ip="";a.key="";a.selected="Connecting to receiver…";a.ui(v->{v.sendIp.setText("");v.sendKey.setText("");v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();});
   status(psm>0?"Opening Bluetooth LE channel…":"Opening Classic Bluetooth channel…");
   worker.submit(()->{String stage="Bluetooth socket";try{
    bt.cancelDiscovery();BluetoothSocket opened;
@@ -121,11 +142,11 @@ final class HotspotLink {
    final BluetoothSocket s=opened;
    ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
    byte[] data;
-   try{stage="Secure pairing";status("Bluetooth connected • authenticating device…");data=Nearby.exchangeExtended(s.getInputStream(),packetOutput(s),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null,a.trust,x->a.say("Bluetooth sender: "+x));}
+   try{stage="Secure pairing";a.say("Bluetooth sender: socket ready after "+(SystemClock.elapsedRealtime()-connectStarted)+" ms");status("Bluetooth connected • authenticating device…");data=Nearby.exchangeExtended(s.getInputStream(),packetOutput(s),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null,a.trust,x->a.say("Bluetooth sender: "+x));}
    finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
    stage="Hotspot details";
    DataInputStream in=new DataInputStream(new ByteArrayInputStream(data));String ssid=in.readUTF(),pass=in.readUTF();int security=in.readInt();byte[] key=new byte[24];in.readFully(key);String ips=in.readUTF();if(ssid.isEmpty())throw new IOException("Receiver hotspot: "+pass);
-   a.main.post(()->join(ssid,pass,security,key,ips));
+   a.say("Bluetooth sender: credentials ready after "+(SystemClock.elapsedRealtime()-connectStarted)+" ms");a.main.post(()->join(ssid,pass,security,key,ips));
   }catch(Exception e){final String error=stage+": "+Nearby.describe(e);a.say("Bluetooth handoff failed: "+error);a.main.post(()->{a.pairing.set(false);a.selected="Connection failed • tap device to retry";status(error);a.ui(v->{v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();if(v.foreground&&v.page==1){v.automaticBle(false);v.scanNearby();}});});}});
  }
  void join(String ssid,String pass,int security,byte[] key,String ips){
@@ -138,7 +159,7 @@ final class HotspotLink {
    NetworkRequest req=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec.build()).build();
    callback=new ConnectivityManager.NetworkCallback(){
     boolean ready;
-    @Override public void onAvailable(Network n){if(!closed&&token==joinGeneration)network=n;}
+    @Override public void onAvailable(Network n){if(!closed&&token==joinGeneration){network=n;a.say("Bluetooth sender: Wi-Fi available after "+(SystemClock.elapsedRealtime()-connectStarted)+" ms");}}
     @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){
      if(ready||closed||token!=joinGeneration)return;
      ArrayList<String> candidates=new ArrayList<>();
@@ -146,7 +167,7 @@ final class HotspotLink {
      for(RouteInfo route:lp.getRoutes())if(route.hasGateway()&&route.getGateway() instanceof Inet4Address)candidates.add(route.getGateway().getHostAddress());
      if(candidates.isEmpty())return;ready=true;network=n;
      worker.submit(()->{String found=null;for(int attempt=0;attempt<3&&found==null;attempt++){for(String ip:new LinkedHashSet<>(candidates)){if(closed||token!=joinGeneration)return;if(a.files.direct.supported(ip,"",key,n,new java.util.concurrent.atomic.AtomicBoolean(false))){found=ip;break;}}if(found==null&&attempt<2)try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();return;}}
-      String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){failJoin("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");return;}a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
+      String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){failJoin("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");return;}a.say("Bluetooth sender: connection ready after "+(SystemClock.elapsedRealtime()-connectStarted)+" ms");a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
      });
     }
     @Override public void onUnavailable(){a.main.post(()->{if(token==joinGeneration){failJoin("Wi-Fi connection declined or unavailable.");}});}
@@ -160,6 +181,6 @@ final class HotspotLink {
  static boolean validIp(String ip){try{return ip.matches("[0-9.]+")&&InetAddress.getByName(ip) instanceof Inet4Address&&ip.split("\\.").length==4;}catch(Exception e){return false;}}
  static boolean sameSubnet(LinkAddress a,String ip){try{byte[] x=a.getAddress().getAddress(),y=InetAddress.getByName(ip).getAddress();if(x.length!=4||y.length!=4)return false;for(int i=0;i<a.getPrefixLength();i++)if(((x[i/8]^y[i/8])&(1<<(7-i%8)))!=0)return false;return true;}catch(Exception e){return false;}}
  void releaseNetwork(){++joinGeneration;ConnectivityManager.NetworkCallback c=callback;callback=null;network=null;if(c!=null)try{cm.unregisterNetworkCallback(c);}catch(Exception ignored){}}
- void stopReceiver(){++generation;starting=false;BluetoothServerSocket s=server;server=null;if(s!=null)try{s.close();}catch(IOException ignored){}for(BluetoothSocket x:sockets)closeSocket(x);WifiManager.LocalOnlyHotspotReservation r=reservation;reservation=null;if(r!=null)r.close();}
+ void stopReceiver(){++generation;starting=false;activeBand=0;CompletableFuture<byte[]> waiting=preparing;preparing=null;if(waiting!=null)waiting.completeExceptionally(new IOException("Receiver stopped"));BluetoothServerSocket s=server;server=null;if(s!=null)try{s.close();}catch(IOException ignored){}for(BluetoothSocket x:sockets)closeSocket(x);WifiManager.LocalOnlyHotspotReservation r=reservation;reservation=null;if(r!=null)r.close();}
  void close(){closed=true;stopReceiver();releaseNetwork();worker.shutdownNow();timer.shutdownNow();}
 }
