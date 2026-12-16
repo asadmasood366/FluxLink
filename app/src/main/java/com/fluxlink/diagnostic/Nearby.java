@@ -14,6 +14,7 @@ import javax.crypto.spec.*;
 final class Nearby {
  static final int UDP=47633, TCP=47634, MAGIC=0x464c5034;
  static final String QUERY="FLUXLINK_FIND_4", REPLY="FLUXLINK_HERE_4";
+ interface CapabilityPayload {byte[] get(int capabilities)throws Exception;}
  interface Payload {byte[] get()throws Exception;}
  interface Approval {boolean ask(String name,String code)throws Exception;}
  static final class Peer {final String name,ip;Peer(String n,String i){name=n;ip=i;}}
@@ -59,8 +60,11 @@ final class Nearby {
   s.setSoTimeout(70000);return exchangeStreams(s.getInputStream(),s.getOutputStream(),sender,name,()->secret,approval,24);
  }
  static byte[] exchangeStreams(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length)throws Exception{
+  return exchangeExtended(input,output,sender,name,payload,approval,length,0,null);
+ }
+ static byte[] exchangeExtended(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length,int capabilities,CapabilityPayload extended)throws Exception{
   DataInputStream in=new DataInputStream(input);DataOutputStream out=new DataOutputStream(output);
-  out.writeInt(MAGIC);out.writeUTF(clean(name));out.flush();if(in.readInt()!=MAGIC)throw new IOException("Incompatible receiver");String other=clean(in.readUTF());
+  int magic=length==2048?MAGIC+1:MAGIC;out.writeInt(magic);out.writeUTF(clean(name));out.flush();if(in.readInt()!=magic)throw new IOException("Incompatible receiver");String other=clean(in.readUTF());
   KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair keys=generator.generateKeyPair();byte[] pub=keys.getPublic().getEncoded(),nonce=FileTransfer.random(32);
   byte[] commitment=hash(pub,nonce);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
   blob(out,pub);out.write(nonce);out.flush();byte[] remotePub=blob(in),remoteNonce=read(in,32);if(!MessageDigest.isEqual(remoteCommit,hash(remotePub,remoteNonce)))throw new SecurityException("Pairing commitment mismatch");
@@ -69,8 +73,10 @@ final class Nearby {
   byte[] key=hmac(ka.generateSecret(),"FluxLink pairing v4",transcript),sas=hmac(key,"compare",transcript);long digits=(ByteBuffer.wrap(sas).getInt()&0xffffffffL)%100000000L;String code=String.format(Locale.US,"%04d %04d",digits/10000,digits%10000);
   if(!approval.ask(other,code))throw new IOException("Pairing declined");
   byte[] confirm=hmac(key,sender?"sender approved":"receiver approved",transcript);out.write(confirm);out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,sender?"receiver approved":"sender approved",transcript)))throw new SecurityException("Pairing confirmation failed");
+  int remoteCaps=0;
+  if(length==2048){if(sender){byte[] cap=ByteBuffer.allocate(4).putInt(capabilities).array();out.write(cap);out.write(hmac(key,"hotspot capability",hash(transcript,cap)));out.flush();}else{byte[] cap=read(in,4),tag=read(in,32);if(!MessageDigest.isEqual(tag,hmac(key,"hotspot capability",hash(transcript,cap))))throw new SecurityException("Capability authentication failed");remoteCaps=ByteBuffer.wrap(cap).getInt();}}
   Cipher c=Cipher.getInstance("AES/GCM/NoPadding");byte[] iv=new byte[12];c.init(sender?Cipher.DECRYPT_MODE:Cipher.ENCRYPT_MODE,new SecretKeySpec(hmac(key,"transfer secret",transcript),"AES"),new GCMParameterSpec(128,iv));c.updateAAD(transcript);
-  if(sender){byte[] result=c.doFinal(read(in,length+16));if(result.length!=length)throw new IOException("Invalid pairing key");return result;}else{byte[] data=payload.get();if(data==null||data.length!=length)throw new IOException("Invalid pairing payload");out.write(c.doFinal(data));out.flush();return null;}
+  if(sender){byte[] result=c.doFinal(read(in,length+16));if(result.length!=length)throw new IOException("Invalid pairing key");return result;}else{byte[] data=extended!=null?extended.get(remoteCaps):payload.get();if(data==null||data.length!=length)throw new IOException("Invalid pairing payload");out.write(c.doFinal(data));out.flush();return null;}
  }
  byte[] pair(String ip,Approval ask)throws Exception{try(Socket s=new Socket()){sockets.add(s);try{s.connect(new InetSocketAddress(ip,TCP),5000);return exchange(s,true,name,null,ask);}finally{sockets.remove(s);}}}
 }
