@@ -45,7 +45,7 @@ final class HotspotLink {
    if(starting){result.completeExceptionally(new IOException("Hotspot is starting"));return;}
    starting=true;int token=++generation;receiverStatus("Starting private Wi-Fi hotspot…");
    try{wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback(){
-    @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;reservation=r;completePayload(result);a.ui(v->v.updateReceive());}
+    @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;reservation=r;a.hotspotStarted();completePayload(result);a.ui(v->v.updateReceive());}
     @Override public void onFailed(int reason){if(token!=generation)return;starting=false;receiverStatus("Hotspot unavailable ("+reason+"). Turn off existing mobile hotspot and retry.");result.completeExceptionally(new IOException("Hotspot unavailable ("+reason+")"));}
     @Override public void onStopped(){if(token!=generation)return;starting=false;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
    },new Handler(Looper.getMainLooper()));}catch(Exception e){starting=false;result.completeExceptionally(e);}
