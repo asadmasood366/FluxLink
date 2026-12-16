@@ -47,8 +47,19 @@ final class DirectFiles {
  boolean isPublished(Uri uri){try(Cursor c=owner.resolver.query(uri,new String[]{MediaStore.MediaColumns.IS_PENDING},null,null,null)){return c!=null&&c.moveToFirst()&&c.getInt(0)==0;}catch(Exception e){return false;}}
  synchronized void prune(){File[] entries=root.listFiles((d,n)->n.endsWith(".map"));if(entries==null)return;long now=System.currentTimeMillis();for(File f:entries)if(now-f.lastModified()>TTL){try{State st=states.get(f.getName());if(st==null)st=read(f);synchronized(st){if(!st.writing.isEmpty()||st.scheduled.get())continue;if(!st.published&&!isPublished(st.uri))owner.resolver.delete(st.uri,null,null);new AtomicFile(f).delete();states.remove(f.getName());}}catch(Exception ignored){}}}
  synchronized State state(String id,String name,long size,boolean create)throws Exception{
-  File f=new File(root,nameKey(id,name,size)+".map");State st=states.get(f.getName());if(st!=null)return st;
-  if(f.exists()||new File(f.getPath()+".bak").exists()){st=read(f);if(exists(st.uri)){if(isPublished(st.uri)&&st.complete())st.published=true;states.put(f.getName(),st);return st;}new AtomicFile(f).delete();}
+  File f=new File(root,nameKey(id,name,size)+".map");State st=states.get(f.getName());
+  if(st!=null){
+   if(!create||(!st.published&&exists(st.uri)))return st;
+   // A new send of a completed file must transfer fresh data. Keep the published download.
+   new AtomicFile(f).delete();states.remove(f.getName());st=null;
+  }
+  if(f.exists()||new File(f.getPath()+".bak").exists()){
+   st=read(f);if(exists(st.uri)){
+    if(isPublished(st.uri)&&st.complete())st.published=true;
+    if(!create||!st.published){states.put(f.getName(),st);return st;}
+   }
+   new AtomicFile(f).delete();st=null;
+  }
   if(!create)throw new IOException("Resume state not found");
   if(Environment.getExternalStorageDirectory().getUsableSpace()<size+64L*1024*1024)throw new IOException("Not enough free storage");
   ContentValues cv=new ContentValues();cv.put(MediaStore.MediaColumns.DISPLAY_NAME,name);cv.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");cv.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/FluxLink");cv.put(MediaStore.MediaColumns.IS_PENDING,1);
@@ -114,7 +125,7 @@ final class DirectFiles {
   if(count!=len)throw new IOException("Source changed");final String id=hex(sha.digest());int chosen=tune.get();
   byte[] map=call(dst,source,key,net,cancel,15000,s->{command(s,2,id,fn,len);return s.read();});if(map.length!=parts(len))throw new IOException("Invalid resume map");
   ConcurrentLinkedQueue<Integer> queue=new ConcurrentLinkedQueue<>();AtomicLong bytes=new AtomicLong();for(int i=0;i<map.length;i++){if(map[i]==1)bytes.addAndGet(length(len,i));else if(map[i]==0)queue.add(i);else throw new IOException("Bad resume map");}
-  long resumed=bytes.get();int lanes=Math.min(chosen,Math.max(1,queue.size()));owner.log.accept("Direct engine: "+lanes+" streams • resumed "+resumed/1000000+" MB");
+  long resumed=bytes.get();int lanes=Math.min(chosen,Math.max(1,queue.size()));owner.log.accept("Direct engine: "+(queue.isEmpty()?0:lanes)+" data streams • resumed "+resumed/1000000+" MB");
   long start=System.nanoTime();AtomicLong last=new AtomicLong();AtomicReference<Exception> fatal=new AtomicReference<>();ExecutorService ex=Executors.newFixedThreadPool(lanes);
   try{List<Future<?>> jobs=new ArrayList<>();for(int lane=0;lane<lanes;lane++)jobs.add(ex.submit(()->{
    for(int attempt=0;attempt<4&&!queue.isEmpty()&&!cancel.get()&&fatal.get()==null;attempt++){
@@ -130,6 +141,6 @@ final class DirectFiles {
   if(cancel.get())throw new IOException("Cancelled");if(fatal.get()!=null)throw fatal.get();if(bytes.get()!=len||!queue.isEmpty())throw new IOException("Incomplete transfer; reselect file to resume");
   double wire=(len-resumed)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9);owner.log.accept(String.format(Locale.US,"Data phase: %.1f MB/s • final integrity check",wire));owner.log.accept(String.format(Locale.US,"Data sent %s: %.1f MB / %.1f MB | %.1f MB/s",fn,len/1e6,len/1e6,wire));
   call(dst,source,key,net,cancel,300000,s->{command(s,4,id,fn,len);requireAck(s);return null;});
-  owner.log.accept(FileTransfer.progress("Sent and verified "+fn,len,len,totalStart));return true;
+  double elapsed=Math.max(.001,(System.nanoTime()-totalStart)/1e9);owner.log.accept(String.format(Locale.US,"Sent and verified %s: %.1f MB / %.1f MB | %.1f MB/s (new data %.1f MB; includes preparation and verification)",fn,len/1e6,len/1e6,(len-resumed)/1e6/elapsed,(len-resumed)/1e6));return true;
  }
 }
