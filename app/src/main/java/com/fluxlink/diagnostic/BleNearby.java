@@ -11,7 +11,7 @@ final class BleNearby {
  static final ParcelUuid UUID9=ParcelUuid.fromString("28c162c9-84ac-4711-932f-29cd0a12fe09");
  final TransferRuntime runtime;final Handler main;final BluetoothAdapter bt;
  volatile BluetoothServerSocket listener; BluetoothLeAdvertiser advertiser; BluetoothLeScanner scanner;
- volatile boolean scanning,visible; String scanState="Ready to discover",visibilityState="Not visible"; int generation; int advertiseGeneration; long scanStart; int packets,compatiblePackets; boolean primaryOnly=true;
+ volatile boolean scanning,visible; String scanState="Ready to discover",visibilityState="Not visible"; int generation; int advertiseGeneration; long scanStart; int packets,compatiblePackets; 
  final Map<String,Peer> peers=new HashMap<>();
  static final class Peer{
   final BluetoothDevice device;final int psm,rssi;final String name;final long seen;
