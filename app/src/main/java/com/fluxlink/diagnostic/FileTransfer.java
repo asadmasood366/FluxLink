@@ -25,6 +25,7 @@ final class FileTransfer {
  final Consumer<String> log;
  final ExecutorService workers=Executors.newFixedThreadPool(6);
  final Set<Socket> sockets=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
+ final Set<Socket> outgoing=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  volatile ServerSocket listener;
  volatile byte[] secret;
  FileTransfer(ContentResolver resolver,Consumer<String> log){this.resolver=resolver;this.log=log;}
@@ -39,7 +40,8 @@ final class FileTransfer {
   t.setDaemon(true);t.start();return encode(key);
  }
  synchronized void stop(){try{if(listener!=null)listener.close();}catch(IOException ignored){}listener=null;secret=null;for(Socket s:sockets)try{s.close();}catch(IOException ignored){}}
- void close(){stop();workers.shutdownNow();}
+ void cancelSending(){for(Socket s:outgoing)try{s.close();}catch(IOException ignored){}}
+ void close(){stop();cancelSending();workers.shutdownNow();}
  static final class Session {
   final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final int writeDirection,readDirection;long written=0,read=0;
   Session(Socket s,byte[] secret,boolean sender)throws Exception {
@@ -85,7 +87,7 @@ final class FileTransfer {
   String name="received-file";long size=-1;
   try(Cursor c=resolver.query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){if(c!=null&&c.moveToFirst()){if(!c.isNull(0))name=c.getString(0);if(!c.isNull(1))size=c.getLong(1);}}
   try(Socket s=new Socket()){
-   sockets.add(s);
+   sockets.add(s);outgoing.add(s);
    try{
     if(!source.isEmpty())s.bind(new InetSocketAddress(source,0));s.setSendBufferSize(1024*1024);s.connect(new InetSocketAddress(dst,PORT),5000);
     Session session=new Session(s,key,true);byte[] h=header(name,size);session.write(h,h.length);session.flush();if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Receiver refused file");
@@ -94,7 +96,7 @@ final class FileTransfer {
     if(size>=0&&count!=size)throw new IOException("Source size changed");
     session.write(new byte[0],0);byte[] digest=sha.digest();session.write(digest,digest.length);session.flush();if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Receiver did not confirm");
     log.accept(progress("Sent and verified "+name,count,size,start));
-   }finally{sockets.remove(s);}
+   }finally{sockets.remove(s);outgoing.remove(s);}
   }
  }
 }
