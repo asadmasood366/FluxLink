@@ -47,3 +47,6 @@ Coalesce small pairing writes into buffered protocol messages. Report the failed
 
 ### Hotspot handoff diagnostics and conservative tuning
 Authenticated pairing now relays receiver hotspot startup exceptions inside the encrypted payload, instead of disconnecting with a generic EOF. Bluetooth writes respect negotiated packet size. The default cap for new installs is eight streams; existing settings are preserved. More than eight streams require an 18% probe gain over the current selection, and larger buffers require a 12% improvement. Higher lane counts remain optional. Update both devices; actual hotspot error and throughput still require device testing.
+
+## v0.13 simplified sharing
+Share opens directly with a single file selection action and nearby devices. Once a device is authenticated, selected files are confirmed for sending. The redundant Home tab is hidden. Receive has one start/stop control and visibility status. QR, Classic Bluetooth and manual details are under Connection options. Technical tuning and logs are under Settings > Advanced settings > Speed Lab / activity log. Transfer controls appear only for active or completed transfers, with cancel available only while sending. The tablet layout is width-limited. Existing pairing, hotspot and transfer protocols and saved performance preferences are unchanged. Device testing remains required.
