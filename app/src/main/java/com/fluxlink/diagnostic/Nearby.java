@@ -1,0 +1,72 @@
+package com.fluxlink.diagnostic;
+import java.net.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.security.*;
+import java.security.spec.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+
+final class Nearby {
+ static final int UDP=47633, TCP=47634, MAGIC=0x464c5034;
+ static final String QUERY="FLUXLINK_FIND_4", REPLY="FLUXLINK_HERE_4";
+ interface Approval {boolean ask(String name,String code)throws Exception;}
+ static final class Peer {final String name,ip;Peer(String n,String i){name=n;ip=i;}}
+ final String name;final Supplier<byte[]> secret;final Approval approval;final Consumer<String> log;
+ final ExecutorService threads=Executors.newCachedThreadPool();
+ volatile DatagramSocket udp;volatile ServerSocket tcp;
+ final Set<Socket> sockets=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
+ final java.util.concurrent.atomic.AtomicBoolean pairing=new java.util.concurrent.atomic.AtomicBoolean();
+ Nearby(String name,Supplier<byte[]> secret,Approval approval,Consumer<String> log){this.name=name;this.secret=secret;this.approval=approval;this.log=log;}
+ synchronized void start()throws IOException{
+  if(tcp!=null)return;
+  DatagramSocket u=new DatagramSocket(null);ServerSocket t=new ServerSocket();
+  try{u.setReuseAddress(true);u.bind(new InetSocketAddress(UDP));t.setReuseAddress(true);t.bind(new InetSocketAddress(TCP));}catch(IOException e){u.close();t.close();throw e;}
+  udp=u;tcp=t;
+  threads.submit(()->{byte[] buf=new byte[1024];while(!u.isClosed())try{
+   DatagramPacket p=new DatagramPacket(buf,buf.length);u.receive(p);String q=new String(p.getData(),0,p.getLength(),StandardCharsets.UTF_8);
+   if(q.equals(QUERY)&&secret.get()!=null){byte[] b=(REPLY+"\n"+name).getBytes(StandardCharsets.UTF_8);u.send(new DatagramPacket(b,b.length,p.getAddress(),p.getPort()));}
+  }catch(IOException e){if(!u.isClosed())log.accept("Discovery: "+e.getMessage());}});
+  threads.submit(()->{while(!t.isClosed())try{Socket s=t.accept();if(!pairing.compareAndSet(false,true)){s.close();continue;}sockets.add(s);threads.submit(()->{try(Socket c=s){byte[] k=secret.get();if(k!=null)exchange(c,false,name,k,approval);}catch(Exception e){log.accept("Pairing: "+e.getMessage());}finally{sockets.remove(s);pairing.set(false);}});}catch(IOException e){if(!t.isClosed())log.accept("Pairing listener: "+e.getMessage());}});
+ }
+ synchronized void stop(){if(udp!=null)udp.close();try{if(tcp!=null)tcp.close();}catch(IOException ignored){}udp=null;tcp=null;for(Socket s:sockets)try{s.close();}catch(IOException ignored){}}
+ void close(){stop();threads.shutdownNow();}
+ static boolean localInterface(NetworkInterface ni){String n=ni.getName();return n.startsWith("wlan")||n.startsWith("swlan")||n.startsWith("ap")||n.startsWith("p2p")||n.startsWith("eth")||n.startsWith("en");}
+ static List<String> addresses(){List<String> a=new ArrayList<>();try{for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces()))if(ni.isUp()&&!ni.isLoopback()&&localInterface(ni))for(InetAddress ip:Collections.list(ni.getInetAddresses()))if(ip instanceof Inet4Address&&!ip.isLoopbackAddress())a.add(ip.getHostAddress());}catch(Exception ignored){}return a;}
+ static List<Peer> discover(Collection<String> extra)throws Exception {
+  LinkedHashSet<InetAddress> targets=new LinkedHashSet<>();targets.add(InetAddress.getByName("255.255.255.255"));
+  for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces()))if(ni.isUp()&&!ni.isLoopback()&&localInterface(ni))for(InterfaceAddress ia:ni.getInterfaceAddresses())if(ia.getBroadcast()!=null)targets.add(ia.getBroadcast());
+  for(String ip:extra)try{targets.add(InetAddress.getByName(ip));}catch(Exception ignored){}
+  Map<String,Peer> found=new LinkedHashMap<>();Set<String> own=new HashSet<>(addresses());
+  try(DatagramSocket s=new DatagramSocket()){s.setBroadcast(true);s.setSoTimeout(300);byte[] q=QUERY.getBytes(StandardCharsets.UTF_8);long end=System.nanoTime()+2_500_000_000L,next=0;
+   while(System.nanoTime()<end){if(System.nanoTime()>=next){for(InetAddress target:targets)try{s.send(new DatagramPacket(q,q.length,target,UDP));}catch(IOException ignored){}next=System.nanoTime()+800_000_000L;}
+    try{byte[] b=new byte[1024];DatagramPacket p=new DatagramPacket(b,b.length);s.receive(p);String v=new String(b,0,p.getLength(),StandardCharsets.UTF_8);String ip=p.getAddress().getHostAddress();if(v.startsWith(REPLY+"\n")&&!own.contains(ip))found.put(ip,new Peer(clean(v.substring(REPLY.length()+1)),ip));}catch(SocketTimeoutException ignored){}
+   }
+  }return new ArrayList<>(found.values());
+ }
+ static String clean(String n){String v=n.replaceAll("[\\p{Cntrl}]"," ").trim();return v.isEmpty()?"FluxLink device":v.substring(0,Math.min(60,v.length()));}
+ static byte[] hash(byte[]... values)throws Exception{MessageDigest d=MessageDigest.getInstance("SHA-256");for(byte[] v:values)d.update(v);return d.digest();}
+ static byte[] hmac(byte[] key,String label,byte[] transcript)throws Exception{Mac m=Mac.getInstance("HmacSHA256");m.init(new SecretKeySpec(key,"HmacSHA256"));m.update(label.getBytes(StandardCharsets.UTF_8));return m.doFinal(transcript);}
+ static byte[] read(DataInputStream in,int n)throws IOException{byte[] b=new byte[n];in.readFully(b);return b;}
+ static void blob(DataOutputStream out,byte[] b)throws IOException{out.writeInt(b.length);out.write(b);}
+ static byte[] blob(DataInputStream in)throws IOException{int n=in.readInt();if(n<1||n>256)throw new IOException("Invalid pairing data");return read(in,n);}
+ static byte[] exchange(Socket s,boolean sender,String name,byte[] secret,Approval approval)throws Exception{
+  s.setSoTimeout(70000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+  out.writeInt(MAGIC);out.writeUTF(clean(name));out.flush();if(in.readInt()!=MAGIC)throw new IOException("Incompatible receiver");String other=clean(in.readUTF());
+  KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair keys=generator.generateKeyPair();byte[] pub=keys.getPublic().getEncoded(),nonce=FileTransfer.random(32);
+  byte[] commitment=hash(pub,nonce);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
+  blob(out,pub);out.write(nonce);out.flush();byte[] remotePub=blob(in),remoteNonce=read(in,32);if(!MessageDigest.isEqual(remoteCommit,hash(remotePub,remoteNonce)))throw new SecurityException("Pairing commitment mismatch");
+  PublicKey remote=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(remotePub));KeyAgreement ka=KeyAgreement.getInstance("ECDH");ka.init(keys.getPrivate());ka.doPhase(remote,true);
+  byte[] transcript=sender?hash(commitment,remoteCommit,pub,remotePub,nonce,remoteNonce):hash(remoteCommit,commitment,remotePub,pub,remoteNonce,nonce);
+  byte[] key=hmac(ka.generateSecret(),"FluxLink pairing v4",transcript),sas=hmac(key,"compare",transcript);long digits=(ByteBuffer.wrap(sas).getInt()&0xffffffffL)%100000000L;String code=String.format(Locale.US,"%04d %04d",digits/10000,digits%10000);
+  if(!approval.ask(other,code))throw new IOException("Pairing declined");
+  byte[] confirm=hmac(key,sender?"sender approved":"receiver approved",transcript);out.write(confirm);out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,sender?"receiver approved":"sender approved",transcript)))throw new SecurityException("Pairing confirmation failed");
+  Cipher c=Cipher.getInstance("AES/GCM/NoPadding");byte[] iv=new byte[12];c.init(sender?Cipher.DECRYPT_MODE:Cipher.ENCRYPT_MODE,new SecretKeySpec(hmac(key,"transfer secret",transcript),"AES"),new GCMParameterSpec(128,iv));c.updateAAD(transcript);
+  if(sender){byte[] result=c.doFinal(read(in,40));if(result.length!=24)throw new IOException("Invalid pairing key");return result;}else{out.write(c.doFinal(secret));out.flush();return null;}
+ }
+ byte[] pair(String ip,Approval ask)throws Exception{try(Socket s=new Socket()){sockets.add(s);try{s.connect(new InetSocketAddress(ip,TCP),5000);return exchange(s,true,name,null,ask);}finally{sockets.remove(s);}}}
+}
