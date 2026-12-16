@@ -32,7 +32,7 @@ final class HotspotLink {
   worker.submit(()->{while(server==ss&&!closed)try{
    BluetoothSocket s=ss.accept();sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
    try{if(!a.receiving||a.files.secret==null)continue;Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload,a.trust);receiverStatus("Hotspot ready • waiting for sender");}
-   catch(Exception e){if(server==ss)receiverStatus("Bluetooth handoff: "+e.getMessage());}
+   catch(Exception e){if(server==ss)receiverStatus("Bluetooth handoff: "+Nearby.describe(e));a.say("Classic pairing failed: "+Nearby.describe(e));}
    finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
   }catch(IOException e){if(server==ss){server=null;try{ss.close();}catch(IOException ignored){}receiverStatus("Bluetooth listener stopped: "+e.getMessage());}break;}});
  }
@@ -86,17 +86,35 @@ final class HotspotLink {
   }catch(Exception e){f.completeExceptionally(e);}
  }
  static String unquote(String s){return s.length()>1&&s.startsWith("\"")&&s.endsWith("\"")?s.substring(1,s.length()-1):s;}
- void acceptBle(BluetoothSocket socket){sockets.add(socket);worker.submit(()->{ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(socket),180,TimeUnit.SECONDS);try{if(!a.receiving||a.files.secret==null)return;Nearby.exchangeExtended(socket.getInputStream(),socket.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload,a.trust);receiverStatus("Private Wi-Fi link ready");}catch(Exception e){receiverStatus("Nearby pairing: "+e.getMessage());}finally{expiry.cancel(false);sockets.remove(socket);closeSocket(socket);}});}
+ void acceptBle(BluetoothSocket socket){sockets.add(socket);worker.submit(()->{ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(socket),180,TimeUnit.SECONDS);try{if(!a.receiving||a.files.secret==null)return;Nearby.exchangeExtended(socket.getInputStream(),socket.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload,a.trust);receiverStatus("Private Wi-Fi link ready");}catch(Exception e){receiverStatus("Nearby pairing: "+Nearby.describe(e));a.say("BLE pairing failed: "+Nearby.describe(e));}finally{expiry.cancel(false);sockets.remove(socket);closeSocket(socket);}});}
  void connect(BluetoothDevice device){connect(device,0);}
+ BluetoothSocket openBluetooth(BluetoothDevice device,int psm)throws IOException{
+  BluetoothSocket socket=psm>0?device.createInsecureL2capChannel(psm):device.createRfcommSocketToServiceRecord(SERVICE);
+  sockets.add(socket);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(socket),15,TimeUnit.SECONDS);
+  boolean ok=false;
+  try{socket.connect();ok=true;return socket;}finally{expiry.cancel(false);if(!ok){sockets.remove(socket);closeSocket(socket);}}
+ }
  void connect(BluetoothDevice device,int psm){
   if(closed||a.sending.get()||!a.pairing.compareAndSet(false,true)){status("Another operation is active");return;}
-  releaseNetwork();status("Connecting over Bluetooth…");
-  worker.submit(()->{try{
-   bt.cancelDiscovery();BluetoothSocket s=psm>0?device.createInsecureL2capChannel(psm):device.createRfcommSocketToServiceRecord(SERVICE);sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
-   byte[] data;try{s.connect();data=Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null,a.trust);}finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
+  releaseNetwork();a.ip="";a.key="";a.selected="Connecting to receiver…";a.ui(v->{v.sendIp.setText("");v.sendKey.setText("");v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();});
+  status(psm>0?"Opening Bluetooth LE channel…":"Opening Classic Bluetooth channel…");
+  worker.submit(()->{String stage="Bluetooth socket";try{
+   bt.cancelDiscovery();BluetoothSocket opened;
+   try{opened=openBluetooth(device,psm);}catch(IOException first){
+    if(psm<=0)throw first;
+    a.say("BLE channel open failed: "+Nearby.describe(first));
+    status("BLE connection unavailable • trying Classic Bluetooth…");
+    try{opened=openBluetooth(device,0);}catch(Exception second){throw new IOException("BLE: "+Nearby.describe(first)+"; Classic: "+Nearby.describe(second),second);}
+   }
+   final BluetoothSocket s=opened;
+   ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
+   byte[] data;
+   try{stage="Secure pairing";status("Bluetooth connected • authenticating device…");data=Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null,a.trust);}
+   finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
+   stage="Hotspot details";
    DataInputStream in=new DataInputStream(new ByteArrayInputStream(data));String ssid=in.readUTF(),pass=in.readUTF();int security=in.readInt();byte[] key=new byte[24];in.readFully(key);String ips=in.readUTF();
    a.main.post(()->join(ssid,pass,security,key,ips));
-  }catch(Exception e){a.pairing.set(false);status("Bluetooth connection failed. Ensure the other device has Receive enabled: "+e.getMessage());}});
+  }catch(Exception e){final String error=stage+": "+Nearby.describe(e);a.say("Bluetooth handoff failed: "+error);a.main.post(()->{a.pairing.set(false);a.selected="Connection failed • tap device to retry";status(error);a.ui(v->{v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();if(v.foreground&&v.page==1){v.automaticBle(false);v.scanNearby();}});});}});
  }
  void join(String ssid,String pass,int security,byte[] key,String ips){
   if(closed){a.pairing.set(false);return;}
@@ -124,7 +142,7 @@ final class HotspotLink {
    };
    cm.requestNetwork(req,callback,45000);
    a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){a.pairing.set(false);status("Hotspot connection timed out. Retry.");releaseNetwork();}},60000);
-  }catch(Exception e){a.pairing.set(false);status("Could not join hotspot: "+e.getMessage());releaseNetwork();}
+  }catch(Exception e){a.pairing.set(false);status("Could not join hotspot: "+Nearby.describe(e));releaseNetwork();}
  }
  static boolean validIp(String ip){try{return ip.matches("[0-9.]+")&&InetAddress.getByName(ip) instanceof Inet4Address&&ip.split("\\.").length==4;}catch(Exception e){return false;}}
  static boolean sameSubnet(LinkAddress a,String ip){try{byte[] x=a.getAddress().getAddress(),y=InetAddress.getByName(ip).getAddress();if(x.length!=4||y.length!=4)return false;for(int i=0;i<a.getPrefixLength();i++)if(((x[i/8]^y[i/8])&(1<<(7-i%8)))!=0)return false;return true;}catch(Exception e){return false;}}
