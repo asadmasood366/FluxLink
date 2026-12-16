@@ -67,9 +67,10 @@ final class HotspotLink {
   try{
    if(band==0){wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
    String ssid="FluxLink-"+UUID.randomUUID().toString().substring(0,8),pass=UUID.randomUUID().toString().replace("-","");
-   SoftApConfiguration.Builder builder=new SoftApConfiguration.Builder().setSsid(ssid).setPassphrase(pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
-   SoftApConfiguration.Builder.class.getMethod("setBand",int.class).invoke(builder,band);
-   WifiManager.class.getMethod("startLocalOnlyHotspotWithConfiguration",SoftApConfiguration.class,java.util.concurrent.Executor.class,WifiManager.LocalOnlyHotspotCallback.class).invoke(wifi,builder.build(),a.context.getMainExecutor(),cb);
+   Class<?> type=Class.forName("android.net.wifi.SoftApConfiguration$Builder");Object builder=type.getConstructor().newInstance();
+   type.getMethod("setSsid",String.class).invoke(builder,ssid);type.getMethod("setPassphrase",String.class,int.class).invoke(builder,pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
+   type.getMethod("setBand",int.class).invoke(builder,band);SoftApConfiguration config=(SoftApConfiguration)type.getMethod("build").invoke(builder);
+   WifiManager.class.getMethod("startLocalOnlyHotspotWithConfiguration",SoftApConfiguration.class,java.util.concurrent.Executor.class,WifiManager.LocalOnlyHotspotCallback.class).invoke(wifi,config,a.context.getMainExecutor(),cb);
   }catch(Exception e){if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;result.completeExceptionally(e);}
  }
  void completePayload(CompletableFuture<byte[]> f){
