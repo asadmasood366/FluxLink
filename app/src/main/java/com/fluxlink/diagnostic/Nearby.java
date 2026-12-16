@@ -16,14 +16,14 @@ final class Nearby {
  static final String QUERY="FLUXLINK_FIND_4", REPLY="FLUXLINK_HERE_4";
  interface CapabilityPayload {byte[] get(int capabilities)throws Exception;}
  interface Payload {byte[] get()throws Exception;}
- interface Approval {boolean ask(String name,String code)throws Exception;}
+ interface Approval {int ask(String name,String code)throws Exception;}
  static final class Peer {final String name,ip;Peer(String n,String i){name=n;ip=i;}}
- final String name;final Supplier<byte[]> secret;final Approval approval;final Consumer<String> log;
+ final String name;final Supplier<byte[]> secret;final Approval approval;final Consumer<String> log;final TrustedPeers trust;
  final ExecutorService threads=Executors.newCachedThreadPool();
  volatile DatagramSocket udp;volatile ServerSocket tcp;
  final Set<Socket> sockets=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  final java.util.concurrent.atomic.AtomicBoolean pairing=new java.util.concurrent.atomic.AtomicBoolean();
- Nearby(String name,Supplier<byte[]> secret,Approval approval,Consumer<String> log){this.name=name;this.secret=secret;this.approval=approval;this.log=log;}
+ Nearby(String name,Supplier<byte[]> secret,Approval approval,Consumer<String> log,TrustedPeers trust){this.name=name;this.secret=secret;this.approval=approval;this.log=log;this.trust=trust;}
  synchronized void start()throws IOException{
   if(tcp!=null)return;
   DatagramSocket u=new DatagramSocket(null);ServerSocket t=new ServerSocket();
@@ -33,7 +33,7 @@ final class Nearby {
    DatagramPacket p=new DatagramPacket(buf,buf.length);u.receive(p);String q=new String(p.getData(),0,p.getLength(),StandardCharsets.UTF_8);
    if(q.equals(QUERY)&&secret.get()!=null){byte[] b=(REPLY+"\n"+name).getBytes(StandardCharsets.UTF_8);u.send(new DatagramPacket(b,b.length,p.getAddress(),p.getPort()));}
   }catch(IOException e){if(!u.isClosed())log.accept("Discovery: "+e.getMessage());}});
-  threads.submit(()->{while(!t.isClosed())try{Socket s=t.accept();if(!pairing.compareAndSet(false,true)){s.close();continue;}sockets.add(s);threads.submit(()->{try(Socket c=s){byte[] k=secret.get();if(k!=null)exchange(c,false,name,k,approval);}catch(Exception e){log.accept("Pairing: "+e.getMessage());}finally{sockets.remove(s);pairing.set(false);}});}catch(IOException e){if(!t.isClosed())log.accept("Pairing listener: "+e.getMessage());}});
+  threads.submit(()->{while(!t.isClosed())try{Socket s=t.accept();if(!pairing.compareAndSet(false,true)){s.close();continue;}sockets.add(s);threads.submit(()->{try(Socket c=s){byte[] k=secret.get();if(k!=null)exchange(c,false,name,k,approval,trust);}catch(Exception e){log.accept("Pairing: "+e.getMessage());}finally{sockets.remove(s);pairing.set(false);}});}catch(IOException e){if(!t.isClosed())log.accept("Pairing listener: "+e.getMessage());}});
  }
  synchronized void stop(){if(udp!=null)udp.close();try{if(tcp!=null)tcp.close();}catch(IOException ignored){}udp=null;tcp=null;for(Socket s:sockets)try{s.close();}catch(IOException ignored){}}
  void close(){stop();threads.shutdownNow();}
@@ -56,27 +56,40 @@ final class Nearby {
  static byte[] read(DataInputStream in,int n)throws IOException{byte[] b=new byte[n];in.readFully(b);return b;}
  static void blob(DataOutputStream out,byte[] b)throws IOException{out.writeInt(b.length);out.write(b);}
  static byte[] blob(DataInputStream in)throws IOException{int n=in.readInt();if(n<1||n>256)throw new IOException("Invalid pairing data");return read(in,n);}
- static byte[] exchange(Socket s,boolean sender,String name,byte[] secret,Approval approval)throws Exception{
-  s.setSoTimeout(70000);return exchangeStreams(s.getInputStream(),s.getOutputStream(),sender,name,()->secret,approval,24);
+ static byte[] exchange(Socket s,boolean sender,String name,byte[] secret,Approval approval,TrustedPeers trust)throws Exception{
+  s.setSoTimeout(70000);return exchangeExtended(s.getInputStream(),s.getOutputStream(),sender,name,()->secret,approval,24,0,null,trust);
  }
- static byte[] exchangeStreams(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length)throws Exception{
-  return exchangeExtended(input,output,sender,name,payload,approval,length,0,null);
- }
- static byte[] exchangeExtended(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length,int capabilities,CapabilityPayload extended)throws Exception{
+ static byte[] exchangeExtended(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length,int capabilities,CapabilityPayload extended,TrustedPeers trust)throws Exception{
   DataInputStream in=new DataInputStream(input);DataOutputStream out=new DataOutputStream(output);
-  int magic=length==2048?MAGIC+1:MAGIC;out.writeInt(magic);out.writeUTF(clean(name));out.flush();if(in.readInt()!=magic)throw new IOException("Incompatible receiver");String other=clean(in.readUTF());
+  int magic=length==2048?MAGIC+3:MAGIC+2;String mine=clean(name);out.writeInt(magic);out.writeUTF(mine);out.flush();if(in.readInt()!=magic)throw new IOException("Update FluxLink on both devices for trusted pairing");String other=clean(in.readUTF());
+  KeyPair identity=trust.identity();byte[] identityPub=identity.getPublic().getEncoded();
   KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair keys=generator.generateKeyPair();byte[] pub=keys.getPublic().getEncoded(),nonce=FileTransfer.random(32);
-  byte[] commitment=hash(pub,nonce);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
-  blob(out,pub);out.write(nonce);out.flush();byte[] remotePub=blob(in),remoteNonce=read(in,32);if(!MessageDigest.isEqual(remoteCommit,hash(remotePub,remoteNonce)))throw new SecurityException("Pairing commitment mismatch");
+  byte[] commitment=hash(pub,nonce,identityPub);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
+  blob(out,pub);out.write(nonce);blob(out,identityPub);out.flush();byte[] remotePub=blob(in),remoteNonce=read(in,32),remoteIdentity=blob(in);
+  if(!MessageDigest.isEqual(remoteCommit,hash(remotePub,remoteNonce,remoteIdentity)))throw new SecurityException("Pairing commitment mismatch");
   PublicKey remote=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(remotePub));KeyAgreement ka=KeyAgreement.getInstance("ECDH");ka.init(keys.getPrivate());ka.doPhase(remote,true);
-  byte[] transcript=sender?hash(commitment,remoteCommit,pub,remotePub,nonce,remoteNonce):hash(remoteCommit,commitment,remotePub,pub,remoteNonce,nonce);
-  byte[] key=hmac(ka.generateSecret(),"FluxLink pairing v4",transcript),sas=hmac(key,"compare",transcript);long digits=(ByteBuffer.wrap(sas).getInt()&0xffffffffL)%100000000L;String code=String.format(Locale.US,"%04d %04d",digits/10000,digits%10000);
-  if(!approval.ask(other,code))throw new IOException("Pairing declined");
-  byte[] confirm=hmac(key,sender?"sender approved":"receiver approved",transcript);out.write(confirm);out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,sender?"receiver approved":"sender approved",transcript)))throw new SecurityException("Pairing confirmation failed");
+  byte[] namesA=mine.getBytes(StandardCharsets.UTF_8),namesB=other.getBytes(StandardCharsets.UTF_8);
+  byte[] transcript=sender?hash(commitment,remoteCommit,pub,remotePub,nonce,remoteNonce,identityPub,remoteIdentity,hash(namesA),hash(namesB)):hash(remoteCommit,commitment,remotePub,pub,remoteNonce,nonce,remoteIdentity,identityPub,hash(namesB),hash(namesA));
+  byte[] key=hmac(ka.generateSecret(),"FluxLink pairing v10",transcript),sas=hmac(key,"compare",transcript);
+  boolean known=trust.knows(remoteIdentity);
+  out.writeBoolean(known);blob(out,TrustedPeers.sign(identity.getPrivate(),transcript,sender,known));out.flush();
+  boolean remoteKnown=in.readBoolean();byte[] signature=blob(in);
+  if(!TrustedPeers.verify(remoteIdentity,transcript,!sender,remoteKnown,signature))throw new SecurityException("Device identity proof failed");
+  boolean trusted=known&&remoteKnown;
+  long digits=(ByteBuffer.wrap(sas).getInt()&0xffffffffL)%100000000L;String code=String.format(Locale.US,"%04d %04d",digits/10000,digits%10000);
+  int choice=trusted?2:approval.ask(other,code);
+  if(choice!=1&&choice!=2)throw new IOException("Pairing declined");
+  byte[] decision={(byte)choice};out.write(decision);out.write(hmac(key,sender?"sender approval":"receiver approval",hash(transcript,decision)));out.flush();
+  byte[] peerDecision=read(in,1),peerTag=read(in,32);
+  if((peerDecision[0]!=1&&peerDecision[0]!=2)||!MessageDigest.isEqual(peerTag,hmac(key,sender?"receiver approval":"sender approval",hash(transcript,peerDecision))))throw new SecurityException("Pairing approval failed");
   int remoteCaps=0;
   if(length==2048){if(sender){byte[] cap=ByteBuffer.allocate(4).putInt(capabilities).array();out.write(cap);out.write(hmac(key,"hotspot capability",hash(transcript,cap)));out.flush();}else{byte[] cap=read(in,4),tag=read(in,32);if(!MessageDigest.isEqual(tag,hmac(key,"hotspot capability",hash(transcript,cap))))throw new SecurityException("Capability authentication failed");remoteCaps=ByteBuffer.wrap(cap).getInt();}}
   Cipher c=Cipher.getInstance("AES/GCM/NoPadding");byte[] iv=new byte[12];c.init(sender?Cipher.DECRYPT_MODE:Cipher.ENCRYPT_MODE,new SecretKeySpec(hmac(key,"transfer secret",transcript),"AES"),new GCMParameterSpec(128,iv));c.updateAAD(transcript);
-  if(sender){byte[] result=c.doFinal(read(in,length+16));if(result.length!=length)throw new IOException("Invalid pairing key");return result;}else{byte[] data=extended!=null?extended.get(remoteCaps):payload.get();if(data==null||data.length!=length)throw new IOException("Invalid pairing payload");out.write(c.doFinal(data));out.flush();return null;}
+  byte[] result=null;
+  if(sender){result=c.doFinal(read(in,length+16));if(result.length!=length)throw new IOException("Invalid pairing key");out.write(hmac(key,"payload received",transcript));out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,"payload complete",transcript)))throw new IOException("Pairing incomplete");}
+  else{byte[] data=extended!=null?extended.get(remoteCaps):payload.get();if(data==null||data.length!=length)throw new IOException("Invalid pairing payload");out.write(c.doFinal(data));out.flush();if(!MessageDigest.isEqual(read(in,32),hmac(key,"payload received",transcript)))throw new IOException("Pairing incomplete");out.write(hmac(key,"payload complete",transcript));out.flush();}
+  if(choice==2&&peerDecision[0]==2)trust.remember(remoteIdentity,other);
+  return result;
  }
- byte[] pair(String ip,Approval ask)throws Exception{try(Socket s=new Socket()){sockets.add(s);try{s.connect(new InetSocketAddress(ip,TCP),5000);return exchange(s,true,name,null,ask);}finally{sockets.remove(s);}}}
+ byte[] pair(String ip,Approval ask)throws Exception{try(Socket s=new Socket()){sockets.add(s);try{s.connect(new InetSocketAddress(ip,TCP),5000);return exchange(s,true,name,null,ask,trust);}finally{sockets.remove(s);}}}
 }
