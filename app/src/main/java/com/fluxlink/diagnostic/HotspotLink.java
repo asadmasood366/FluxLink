@@ -86,11 +86,13 @@ final class HotspotLink {
   }catch(Exception e){f.completeExceptionally(e);}
  }
  static String unquote(String s){return s.length()>1&&s.startsWith("\"")&&s.endsWith("\"")?s.substring(1,s.length()-1):s;}
- void connect(BluetoothDevice device){
+ void acceptBle(BluetoothSocket socket){sockets.add(socket);worker.submit(()->{ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(socket),180,TimeUnit.SECONDS);try{if(!a.receiving||a.files.secret==null)return;Nearby.exchangeExtended(socket.getInputStream(),socket.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload);receiverStatus("Private Wi-Fi link ready");}catch(Exception e){receiverStatus("Nearby pairing: "+e.getMessage());}finally{expiry.cancel(false);sockets.remove(socket);closeSocket(socket);}});}
+ void connect(BluetoothDevice device){connect(device,0);}
+ void connect(BluetoothDevice device,int psm){
   if(closed||a.sending.get()||!a.pairing.compareAndSet(false,true)){status("Another operation is active");return;}
   releaseNetwork();status("Connecting over Bluetooth…");
   worker.submit(()->{try{
-   bt.cancelDiscovery();BluetoothSocket s=device.createRfcommSocketToServiceRecord(SERVICE);sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
+   bt.cancelDiscovery();BluetoothSocket s=psm>0?device.createInsecureL2capChannel(psm):device.createRfcommSocketToServiceRecord(SERVICE);sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
    byte[] data;try{s.connect();data=Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null);}finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
    DataInputStream in=new DataInputStream(new ByteArrayInputStream(data));String ssid=in.readUTF(),pass=in.readUTF();int security=in.readInt();byte[] key=new byte[24];in.readFully(key);String ips=in.readUTF();
    a.main.post(()->join(ssid,pass,security,key,ips));
