@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'com.fluxlink.diagnostic'
+ compileSdk 35
+ defaultConfig {
+  applicationId 'com.fluxlink.diagnostic'
+  minSdk 29
+  targetSdk 35
+  versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+  versionName "0.1." + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+ }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ def keyPath = System.getenv('FLUXLINK_KEYSTORE_PATH')
+ if (keyPath) {
+  signingConfigs { release { storeFile file(keyPath); storePassword System.getenv('FLUXLINK_KEYSTORE_PASSWORD'); keyAlias 'fluxlink'; keyPassword System.getenv('FLUXLINK_KEYSTORE_PASSWORD') } }
+  buildTypes { release { signingConfig signingConfigs.release } }
+ }
+}
