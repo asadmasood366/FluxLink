@@ -52,8 +52,9 @@ public class MainActivity extends Activity {
  final BroadcastReceiver receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(permit())refresh();}};
  WifiP2pManager.ActionListener action(String s){return new WifiP2pManager.ActionListener(){public void onSuccess(){say(s+": accepted");}public void onFailure(int reason){say(s+": failed (code "+reason+")");}};}
  void create(int band){if(!permit()||mgr==null)return;if(band==3&&Build.VERSION.SDK_INT<34){say("6 GHz band request unsupported");return;}try{
-  int requested=band==3?WifiP2pConfig.GROUP_OWNER_BAND_6GHZ:WifiP2pConfig.GROUP_OWNER_BAND_5GHZ;
-  WifiP2pConfig cfg=new WifiP2pConfig.Builder().setNetworkName("DIRECT-FL-FluxLink").setPassphrase("FL"+UUID.randomUUID().toString().substring(0,12)).setGroupOperatingBand(requested).build();
+  WifiP2pConfig.Builder builder=new WifiP2pConfig.Builder().setNetworkName("DIRECT-FL-FluxLink").setPassphrase("FL"+UUID.randomUUID().toString().substring(0,12));
+  if(band==3)builder.setGroupOperatingFrequency(5975);else builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
+  WifiP2pConfig cfg=builder.build();
   mgr.createGroup(ch,cfg,action("Create group"));
  }catch(Exception e){say(e.toString());}}
  void refresh(){if(mgr==null)return;try{
