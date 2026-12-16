@@ -21,7 +21,7 @@ final class DirectFiles {
  static final int PART=32*1024*1024, MAX_PARTS=4096, PROBE=4*1024*1024;
  static final long MAX=1L*PART*MAX_PARTS, TTL=24L*3600000;
  final FileTransfer owner; final File root; volatile boolean concurrentVerify=false;
- volatile int maxLanes=24,bufferMode=0;
+ volatile int maxLanes=8,bufferMode=0;
  static final int MIB=1024*1024;
  final Map<String,State> states=new ConcurrentHashMap<>();
  final ExecutorService hashing=Executors.newFixedThreadPool(2);
@@ -125,11 +125,11 @@ final class DirectFiles {
   String k=dst+"|"+source+"|"+net+"|"+FileTransfer.encode(key)+"|"+cap+"|"+bufferMode;
   Tuning old=tuning.get(k);if(old!=null&&SystemClock.elapsedRealtime()-old.at<600000){owner.log.accept("Reusing tuned link: "+old.lanes+" streams • "+old.buffer/MIB+" MiB requested send buffer");return old;}
   int winner=1,buffer=bufferMode==0?2*MIB:bufferMode*MIB;double best=0;
-  for(int n:new int[]{1,2,4,6,8,10,12,16,24})try{if(cancel.get())break;if(n>cap)continue;double rate=probe(dst,source,key,net,cancel,n,buffer);owner.log.accept(String.format(Locale.US,"Link probe: %d streams • %d MiB requested • %.1f MB/s",n,buffer/MIB,rate));if(rate>best*1.07){best=rate;winner=n;}}catch(Exception e){owner.log.accept("Stream probe stopped: "+e.getMessage());break;}
+  for(int n:new int[]{1,2,4,6,8,10,12,16,24})try{if(cancel.get())break;if(n>cap)continue;double rate=probe(dst,source,key,net,cancel,n,buffer);owner.log.accept(String.format(Locale.US,"Link probe: %d streams • %d MiB requested • %.1f MB/s",n,buffer/MIB,rate));if(rate>best*(n>8?1.18:1.07)){best=rate;winner=n;}}catch(Exception e){owner.log.accept("Stream probe stopped: "+e.getMessage());break;}
   if(bufferMode==0&&best>0&&!cancel.get()){
    // Compare buffer sizes at the winning lane count, including a fresh baseline.
    try{best=probe(dst,source,key,net,cancel,winner,2*MIB);}catch(Exception ignored){}
-   for(int b:new int[]{4,8})try{if(cancel.get())break;double rate=probe(dst,source,key,net,cancel,winner,b*MIB);owner.log.accept(String.format(Locale.US,"Buffer probe: %d streams • %d MiB requested • %.1f MB/s",winner,b,rate));if(rate>best*1.07){best=rate;buffer=b*MIB;}}catch(Exception e){break;}
+   for(int b:new int[]{4,8})try{if(cancel.get())break;double rate=probe(dst,source,key,net,cancel,winner,b*MIB);owner.log.accept(String.format(Locale.US,"Buffer probe: %d streams • %d MiB requested • %.1f MB/s",winner,b,rate));if(rate>best*1.12){best=rate;buffer=b*MIB;}}catch(Exception e){break;}
   }
   Tuning selected=new Tuning(winner,buffer);if(tuning.size()>64)tuning.clear();tuning.put(k,selected);return selected;
  }
