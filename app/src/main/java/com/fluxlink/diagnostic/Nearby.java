@@ -65,7 +65,7 @@ final class Nearby {
  static byte[] exchangeExtended(InputStream input,OutputStream output,boolean sender,String name,Payload payload,Approval approval,int length,int capabilities,CapabilityPayload extended,TrustedPeers trust,Consumer<String> trace)throws Exception{
   DataInputStream in=new DataInputStream(new BufferedInputStream(input,4096));DataOutputStream out=new DataOutputStream(new BufferedOutputStream(output,4096));String stage="protocol greeting";
   try{
-  boolean bluetooth=length==2048;int magic=bluetooth?MAGIC+4:MAGIC+2;String mine=clean(name);out.writeInt(magic);out.writeUTF(mine);out.flush();if(in.readInt()!=magic)throw new IOException("Update FluxLink on both devices for trusted pairing");String other=clean(in.readUTF());trace.accept("Protocol greeting accepted");
+  boolean bluetooth=length==2048;int magic=bluetooth?MAGIC+5:MAGIC+2;String mine=clean(name);out.writeInt(magic);out.writeUTF(mine);out.flush();if(in.readInt()!=magic)throw new IOException("Update FluxLink on both devices for trusted pairing");String other=clean(in.readUTF());trace.accept("Protocol greeting accepted");
   stage="device identity";KeyPair identity=trust.identity();byte[] identityPub=identity.getPublic().getEncoded();
   KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));KeyPair keys=generator.generateKeyPair();byte[] pub=keys.getPublic().getEncoded(),nonce=FileTransfer.random(32);
   stage="key exchange";byte[] commitment=hash(pub,nonce,identityPub);out.write(commitment);out.flush();byte[] remoteCommit=read(in,32);
@@ -97,14 +97,18 @@ final class Nearby {
    trace.accept("Encrypted connection details received and authenticated");
    stage="connection details acknowledgement";out.write(hmac(key,"payload received",transcript));out.flush();
    if(!MessageDigest.isEqual(read(in,32),hmac(key,"payload complete",transcript)))throw new IOException("Pairing incomplete");
-   if(bluetooth){out.write(hmac(key,"sender complete",transcript));out.flush();}
+   // The receiver already authenticated our receipt. No extra acknowledgement is necessary.
   }else{
    stage="receiver preparing connection details";trace.accept("Preparing receiver connection details");
    byte[] data=extended!=null?extended.get(remoteCaps):payload.get();if(data==null||(bluetooth?data.length<1||data.length>length:data.length!=length))throw new IOException("Invalid pairing payload");
    stage="sending encrypted connection details";byte[] encrypted=c.doFinal(data);if(bluetooth)out.writeInt(encrypted.length);out.write(encrypted);out.flush();trace.accept("Encrypted connection details sent");
    stage="waiting for sender acknowledgement";if(!MessageDigest.isEqual(read(in,32),hmac(key,"payload received",transcript)))throw new IOException("Pairing incomplete");
    out.write(hmac(key,"payload complete",transcript));out.flush();
-   if(bluetooth){stage="waiting for final sender confirmation";if(!MessageDigest.isEqual(read(in,32),hmac(key,"sender complete",transcript)))throw new IOException("Final sender confirmation failed");}
+   if(bluetooth){
+    // Receipt was authenticated above. Keep the socket alive until the sender has read
+    // our completion and closes it; a transport close now is normal, not a pairing failure.
+    stage="waiting for sender disconnect";try{in.read();}catch(IOException expectedClose){}
+   }
   }
   trace.accept("Connection-details exchange completed");
   stage="save trusted identity";if(choice==2&&peerDecision[0]==2)trust.remember(remoteIdentity,other);
