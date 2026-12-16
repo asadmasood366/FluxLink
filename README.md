@@ -44,3 +44,6 @@ A neutral dark, blue-accented sharing screen with nearby device tiles replaces t
 
 ### v0.12 Bluetooth handoff repair
 Coalesce small pairing writes into buffered protocol messages. Report the failed pairing stage and exception type (including nested causes) instead of null. If the BLE socket cannot open, try Classic Bluetooth on the selected device before any authentication begins. Authentication failures and declined approvals are not bypassed. Restart discovery following failed handoff. Update both devices and retest. BLE address compatibility with Classic Bluetooth is device-dependent. The data transfer engine is unchanged.
+
+### Hotspot handoff diagnostics and conservative tuning
+Authenticated pairing now relays receiver hotspot startup exceptions inside the encrypted payload, instead of disconnecting with a generic EOF. Bluetooth writes respect negotiated packet size. The default cap for new installs is eight streams; existing settings are preserved. More than eight streams require an 18% probe gain over the current selection, and larger buffers require a 12% improvement. Higher lane counts remain optional. Update both devices; actual hotspot error and throughput still require device testing.
