@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 public class MainActivity extends Activity {
- LinearLayout ui,peers; TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
+ LinearLayout ui,peers; TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; Updater updater; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
  WifiP2pManager mgr; WifiP2pManager.Channel ch;
  boolean registered=false; volatile ServerSocket server;
  final int PORT=47631, MAGIC=0x464c3031;
@@ -33,8 +33,16 @@ public class MainActivity extends Activity {
   super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   ScrollView sc=new ScrollView(this);ui=new LinearLayout(this);ui.setOrientation(1);
   ui.setPadding(24,64,24,48);sc.addView(ui);setContentView(sc);
-  TextView title=new TextView(this);title.setText("FluxLink • v0.2\nLocal file sharing + speed lab");title.setTextSize(22);ui.addView(title);
+  TextView title=new TextView(this);title.setText("FluxLink\nLocal file sharing + speed lab");title.setTextSize(22);ui.addView(title);
   log=new TextView(this);log.setTextIsSelectable(true);transfers=new FileTransfer(getContentResolver(),this::say);
+  section("App updates");
+  TextView updateStatus=new TextView(this);ui.addView(updateStatus);
+  updater=new Updater(this,updateStatus,()->running.get()||server!=null||transfers.listener!=null);
+  updateStatus.setText("Installed "+updater.current());
+  CheckBox automatic=new CheckBox(this);automatic.setText("Automatically check for updates when opened");automatic.setChecked(updater.automatic());ui.addView(automatic);automatic.setOnCheckedChangeListener((v,on)->updater.automatic(on));
+  button("Check for updates now",()->updater.check(true));
+  button("Download available update",()->updater.download());
+  button("Install downloaded update",()->updater.installDownloaded());
   section("File sharing");
   button("Start secure file receiver",()->{try{String code=transfers.start();pairDisplay.setText(code);say("File receiver ready on port 47632");info();}catch(Exception e){say(e.toString());}});
   pairDisplay=new TextView(this);pairDisplay.setText("Receiver pairing code appears here");pairDisplay.setTextIsSelectable(true);ui.addView(pairDisplay);
@@ -140,5 +148,6 @@ public class MainActivity extends Activity {
   boolean counted=false;
   try(Socket s=new Socket()){if(!src.isEmpty())s.bind(new InetSocketAddress(src,0));s.setSendBufferSize(1024*1024);s.connect(new InetSocketAddress(dst,PORT),5000);s.setSoTimeout(75000);DataOutputStream out=new DataOutputStream(s.getOutputStream());out.writeInt(MAGIC);byte[] buf=new byte[256*1024];new Random().nextBytes(buf);ready.countDown();counted=true;go.await();while(System.nanoTime()<deadline.get()&&!Thread.currentThread().isInterrupted())out.write(buf);s.shutdownOutput();return new DataInputStream(s.getInputStream()).readLong();}finally{if(!counted)ready.countDown();}
  }
+ @Override protected void onResume(){super.onResume();if(updater!=null)updater.autoCheck();}
  @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(transfers!=null)transfers.close();stopServer();if(registered)unregisterReceiver(receiver);pool.shutdownNow();super.onDestroy();}
 }
