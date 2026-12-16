@@ -37,7 +37,7 @@ final class TransferRuntime {
  volatile TransferService service;
  TransferRuntime(Context c){
   context=c;trust=new TrustedPeers(c);deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
-  files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));files.direct=new DirectFiles(files,new File(c.getFilesDir(),"direct-v9"));files.direct.concurrentVerify=c.getSharedPreferences("flux_runtime",0).getBoolean("concurrentVerify",false);files.direct.maxLanes=c.getSharedPreferences("flux_runtime",0).getInt("maxLanes",8);files.direct.bufferMode=c.getSharedPreferences("flux_runtime",0).getInt("bufferMode",0);files.receiveBuffer=c.getSharedPreferences("flux_runtime",0).getInt("receiveBuffer",0);bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
+  files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));files.direct=new DirectFiles(files,new File(c.getFilesDir(),"direct-v9"));files.direct.concurrentVerify=c.getSharedPreferences("flux_runtime",0).getBoolean("concurrentVerify",false);files.direct.largeRecords=c.getSharedPreferences("flux_runtime",0).getBoolean("largeRecords",true);files.direct.maxLanes=c.getSharedPreferences("flux_runtime",0).getInt("maxLanes",8);files.direct.bufferMode=c.getSharedPreferences("flux_runtime",0).getInt("bufferMode",0);files.receiveBuffer=c.getSharedPreferences("flux_runtime",0).getInt("receiveBuffer",0);bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
   dedicated=c.getSharedPreferences("flux_runtime",0).getBoolean("dedicated",true);restoreWifi=c.getSharedPreferences("flux_runtime",0).getBoolean("restoreWifi",false);files.endSession=()->main.postDelayed(()->{if(hotspot.reservation!=null&&files.incoming.get()==0)finishHotspot();},1200);
   nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say,trust);
   hotspot=new HotspotLink(this);ble=new BleNearby(this);
@@ -86,6 +86,7 @@ final class TransferRuntime {
  void setLaneCap(int cap){files.direct.maxLanes=cap;context.getSharedPreferences("flux_runtime",0).edit().putInt("maxLanes",cap).apply();}
  void setBufferMode(int mode){files.direct.bufferMode=mode;context.getSharedPreferences("flux_runtime",0).edit().putInt("bufferMode",mode).apply();}
  void setReceiveBuffer(int mib){files.receiveBuffer=mib*1024*1024;context.getSharedPreferences("flux_runtime",0).edit().putInt("receiveBuffer",files.receiveBuffer).apply();}
+ void setLargeRecords(boolean value){files.direct.largeRecords=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("largeRecords",value).apply();}
  void setConcurrentVerify(boolean value){files.direct.concurrentVerify=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("concurrentVerify",value).apply();}
  void setParallel(boolean value){parallelEnabled=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("parallel",value).apply();}
  void setBand(int value){bandPreference=value;context.getSharedPreferences("flux_runtime",0).edit().putInt("band",value).apply();}
