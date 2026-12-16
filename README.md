@@ -35,3 +35,6 @@ Update both devices for the new pairing handshake. On first pairing, compare the
 
 ## v0.11 discovery HUD
 Send opens with nearby devices and a decorative animated radar rather than an idle speedometer. Peer cards update in place, use smoothed RSSI, and rank strongest signal first; radar positions are illustrative and do not represent measured distance or bearing. New peers appear immediately. Receive shows actual advertising success/failure, with retry and Classic Bluetooth fallback. QR and manual options remain under Other ways to connect. Transfer speed HUD and graph appear during or after sharing. Trusted pairing and file engine are unchanged. Bluetooth and Wi-Fi permissions remain subject to Android. Test visibility and pairing on both devices.
+
+### v0.11 discovery repair
+Advertise the BLE L2CAP service data in the primary advertisement so it is not dependent on the scan response. Foreground scanning parses only FluxLink service data and tolerates devices that do not combine scan responses with primary advertisements. Show packet count and distinguish absent advertisements from scan errors. Retry receiver visibility after Bluetooth is restored; refresh same-LAN discovery while waiting. Update sender and receiver. Device-level confirmation is still required.
