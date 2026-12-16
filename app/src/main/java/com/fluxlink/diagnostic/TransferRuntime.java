@@ -22,6 +22,7 @@ final class TransferRuntime {
  Nearby nearby;
  HotspotLink hotspot;
  volatile boolean receiving;
+ boolean dedicated,restoreWifi; long idleSince; final Runnable idleCheck=new Runnable(){public void run(){if(hotspot.reservation==null)return;if(files.incoming.get()>0){idleSince=android.os.SystemClock.elapsedRealtime();}else if(android.os.SystemClock.elapsedRealtime()-idleSince>=300000){finishHotspot();return;}main.postDelayed(this,15000);}};
  volatile String deviceName;
  private volatile WeakReference<MainActivity> screen=new WeakReference<>(null);
  String sendMessage="Nothing sending yet",receiveMessage="Waiting for a connection",btMessage="Bluetooth finds devices even without shared Wi-Fi.",btReceiveMessage="Bluetooth will arrange a private hotspot when a sender connects.";
@@ -32,6 +33,7 @@ final class TransferRuntime {
  TransferRuntime(Context c){
   context=c;deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
   files=new FileTransfer(c.getContentResolver(),this::say);
+  dedicated=c.getSharedPreferences("flux_runtime",0).getBoolean("dedicated",true);restoreWifi=c.getSharedPreferences("flux_runtime",0).getBoolean("restoreWifi",false);files.endSession=()->main.postDelayed(()->{if(hotspot.reservation!=null&&files.incoming.get()==0)finishHotspot();},1200);
   nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say);
   hotspot=new HotspotLink(this);
  }
@@ -60,7 +62,7 @@ final class TransferRuntime {
   try{startService();files.start();nearby.start();receiveMessage="Waiting for a sender";lastReceiveProgress="";notifyState();}
   catch(Exception e){receiving=false;nearby.stop();files.stopReceiving();stopIfIdle();throw e;}
  }
- void stopReceiver(){if(!receiving)return;receiving=false;hotspot.stopReceiver();nearby.stop();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";ui(a->a.restoreRuntime());notifyState();stopIfIdle();}
+ void stopReceiver(){if(!receiving)return;main.removeCallbacks(idleCheck);receiving=false;hotspot.stopReceiver();nearby.stop();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
  void cancel(){if(!sending.get())return;cancelled.set(true);files.cancelSending();say("Send failed: cancellation requested");}
  void startSend(List<Uri> uris,String dst,String source,byte[] secret,Network network,int streams)throws Exception{
   if(!sending.compareAndSet(false,true))throw new IllegalStateException("Transfer already running");
@@ -70,10 +72,19 @@ final class TransferRuntime {
    ExecutorService lanes=Executors.newFixedThreadPool(Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
    try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{files.send(u,dst,source,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
    catch(Exception e){say("Send failed: "+e.getMessage());}
-   finally{lanes.shutdownNow();for(Uri u:list)try{context.getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}main.post(()->{sending.set(false);notifyState();stopIfIdle();});}
+   finally{lanes.shutdownNow();if(network!=null)try{files.finishSession(dst,secret,network);}catch(Exception e){say("Hotspot cleanup not acknowledged; receiver idle timeout will close it.");}for(Uri u:list)try{context.getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}main.post(()->{sending.set(false);if(network!=null){hotspot.releaseNetwork();ip="";key="";selected="Transfer finished • hotspot released";ui(a->a.restoreRuntime());}notifyState();stopIfIdle();});}
   });
  }
+ void setDedicated(boolean value){dedicated=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("dedicated",value).apply();}
+ void markRestore(boolean value){restoreWifi=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("restoreWifi",value).apply();}
+ void hotspotStarted(){idleSince=android.os.SystemClock.elapsedRealtime();main.removeCallbacks(idleCheck);main.postDelayed(idleCheck,15000);}
+ void finishHotspot(){if(hotspot.reservation==null)return;main.removeCallbacks(idleCheck);receiving=false;hotspot.stopReceiver();nearby.stop();files.stopReceiving();btReceiveMessage="Private hotspot closed • transfer finished";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
+ void offerRestore(){if(!restoreWifi)return;ui(a->a.offerWifiRestore());try{
+  NotificationManager nm=context.getSystemService(NotificationManager.class);String channel="fluxlink_cleanup";nm.createNotificationChannel(new NotificationChannel(channel,"Connection restoration",NotificationManager.IMPORTANCE_DEFAULT));
+  PendingIntent open=PendingIntent.getActivity(context,91,new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+  nm.notify(47636,new Notification.Builder(context,channel).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("FluxLink • restore Wi-Fi").setContentText("Turn Wi-Fi back on or reconnect to your previous router.").setContentIntent(open).setAutoCancel(true).build());
+ }catch(Exception ignored){}}
  void paired(String dst,byte[] secret,String label){ip=dst;key=FileTransfer.encode(secret);selected=label;ui(a->{a.restoreRuntime();if(a.foreground&&a.page==1)a.pickFiles();});}
  void lost(){ip="";key="";selected="Connection lost";ui(a->a.restoreRuntime());}
- void destroyWork(){receiving=false;pairing.set(false);cancel();nearby.stop();hotspot.stopReceiver();hotspot.releaseNetwork();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";lost();notifyState();}
+ void destroyWork(){main.removeCallbacks(idleCheck);receiving=false;pairing.set(false);cancel();nearby.stop();hotspot.stopReceiver();hotspot.releaseNetwork();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";lost();notifyState();offerRestore();}
 }
