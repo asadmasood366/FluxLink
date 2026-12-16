@@ -47,7 +47,7 @@ final class FileTransfer {
  void cancelSending(){for(Socket s:outgoing)try{s.close();}catch(IOException ignored){}}
  void close(){stop();cancelSending();workers.shutdownNow();}
  static final class Session {
-  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final Cipher encrypt,decrypt;final int writeDirection,readDirection;long written=0,read=0;
+  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final Cipher encrypt,decrypt;final int writeDirection,readDirection;final byte[] cipherOut=new byte[CHUNK+16],cipherIn=new byte[CHUNK+16];final byte[] writeNonce=new byte[12],readNonce=new byte[12];long written=0,read=0;
   Session(Socket s,byte[] secret,boolean sender)throws Exception {
    s.setSoTimeout(30000);in=new DataInputStream(new BufferedInputStream(s.getInputStream(),CHUNK));out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),CHUNK));
    byte[] challenge=new byte[32];
@@ -57,10 +57,10 @@ final class FileTransfer {
    writeDirection=sender?1:2;readDirection=sender?2:1;encrypt=Cipher.getInstance("AES/GCM/NoPadding");decrypt=Cipher.getInstance("AES/GCM/NoPadding");
   }
   byte[] transform(int mode,int direction,long seq,byte[] data,int length)throws Exception {
-   Cipher c=mode==Cipher.ENCRYPT_MODE?encrypt:decrypt;byte[] nonce=ByteBuffer.allocate(12).putInt(direction).putLong(seq).array();c.init(mode,key,new GCMParameterSpec(128,nonce));return c.doFinal(data,0,length);
+   Cipher c=mode==Cipher.ENCRYPT_MODE?encrypt:decrypt;byte[] nonce=mode==Cipher.ENCRYPT_MODE?writeNonce:readNonce;ByteBuffer.wrap(nonce).putInt(direction).putLong(seq);c.init(mode,key,new GCMParameterSpec(128,nonce));return c.doFinal(data,0,length);
   }
-  void write(byte[] b,int n)throws Exception {if(n<0||n>CHUNK)throw new IOException("Record too large");byte[] enc=transform(Cipher.ENCRYPT_MODE,writeDirection,written++,b,n);out.writeInt(enc.length);out.write(enc);}
-  byte[] read()throws Exception {int n=in.readInt();if(n<16||n>CHUNK+16)throw new IOException("Invalid record length");byte[] enc=new byte[n];in.readFully(enc);return transform(Cipher.DECRYPT_MODE,readDirection,read++,enc,n);}
+  void write(byte[] b,int n)throws Exception {if(n<0||n>CHUNK)throw new IOException("Record too large");ByteBuffer.wrap(writeNonce).putInt(writeDirection).putLong(written++);encrypt.init(Cipher.ENCRYPT_MODE,key,new GCMParameterSpec(128,writeNonce));int length=encrypt.doFinal(b,0,n,cipherOut,0);out.writeInt(length);out.write(cipherOut,0,length);}
+  byte[] read()throws Exception {int n=in.readInt();if(n<16||n>CHUNK+16)throw new IOException("Invalid record length");in.readFully(cipherIn,0,n);return transform(Cipher.DECRYPT_MODE,readDirection,read++,cipherIn,n);}
   void flush()throws IOException{out.flush();}
  }
  static String safeName(String n){String clean=n.replaceAll("[\\\\/\\p{Cntrl}]","_").trim();if(clean.isEmpty()||clean.equals(".")||clean.equals(".."))clean="received-file";if(clean.length()>180)clean=clean.substring(0,180);return clean;}
@@ -107,7 +107,7 @@ final class FileTransfer {
     long count=0,start=System.nanoTime(),last=start;byte[] b=new byte[CHUNK];MessageDigest sha=MessageDigest.getInstance("SHA-256");
     try(InputStream in=resolver.openInputStream(uri)){if(in==null)throw new IOException("File unavailable");int n;while((n=in.read(b))!=-1){if(cancelled.get())throw new IOException("Cancelled");if(n==0)continue;session.write(b,n);sha.update(b,0,n);count+=n;long now=System.nanoTime();if(now-last>1_000_000_000L){log.accept(progress("Sending "+name,count,size,start));last=now;}}}
     if(size>=0&&count!=size)throw new IOException("Source size changed");
-    session.write(new byte[0],0);byte[] digest=sha.digest();session.write(digest,digest.length);session.flush();if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Receiver did not confirm");
+    session.write(new byte[0],0);byte[] digest=sha.digest();session.write(digest,digest.length);session.flush();log.accept(progress("Data sent "+name,count,size,start));if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Receiver did not confirm");
     log.accept(progress("Sent and verified "+name,count,size,start));
    }finally{sockets.remove(s);outgoing.remove(s);}
   }
