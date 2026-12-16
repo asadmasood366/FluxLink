@@ -24,7 +24,9 @@ final class FileTransfer {
  final ContentResolver resolver;
  final Consumer<String> log;
  ParallelFiles parallel; DirectFiles direct;
- final ExecutorService workers=Executors.newFixedThreadPool(12);
+ static final int MAX_DATA_LANES=24, MAX_INCOMING=26;
+ volatile int receiveBuffer=0;
+ final ExecutorService workers=Executors.newFixedThreadPool(MAX_INCOMING+2);
  final Set<Socket> sockets=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  final Set<Socket> outgoing=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  volatile ServerSocket listener;
@@ -38,8 +40,8 @@ final class FileTransfer {
  synchronized String start() throws IOException {
   if(listener!=null)return encode(secret);
   byte[] key=random(24);
-  ServerSocket ss=new ServerSocket();ss.setReuseAddress(true);ss.bind(new InetSocketAddress(PORT));secret=key;listener=ss;
-  Thread t=new Thread(()->{try{while(!ss.isClosed()){Socket s=ss.accept();if(sockets.size()-outgoing.size()>=10){s.close();continue;}sockets.add(s);workers.execute(()->receive(s,key));}}catch(Exception e){if(!ss.isClosed())log.accept("File listener: "+e.getMessage());}},"flux-file-listener");
+  ServerSocket ss=new ServerSocket();ss.setReuseAddress(true);if(receiveBuffer>0)ss.setReceiveBufferSize(receiveBuffer);ss.bind(new InetSocketAddress(PORT));secret=key;listener=ss;
+  Thread t=new Thread(()->{try{while(!ss.isClosed()){Socket s=ss.accept();if(sockets.size()-outgoing.size()>=MAX_INCOMING){s.close();continue;}sockets.add(s);workers.execute(()->receive(s,key));}}catch(Exception e){if(!ss.isClosed())log.accept("File listener: "+e.getMessage());}},"flux-file-listener");
   t.setDaemon(true);t.start();return encode(key);
  }
  synchronized void stop(){try{if(listener!=null)listener.close();}catch(IOException ignored){}listener=null;secret=null;for(Socket s:sockets)try{s.close();}catch(IOException ignored){}}
