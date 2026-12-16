@@ -134,16 +134,17 @@ final class HotspotLink {
      for(RouteInfo route:lp.getRoutes())if(route.hasGateway()&&route.getGateway() instanceof Inet4Address)candidates.add(route.getGateway().getHostAddress());
      if(candidates.isEmpty())return;ready=true;network=n;
      worker.submit(()->{String found=null;for(String ip:new LinkedHashSet<>(candidates))try(Socket s=n.getSocketFactory().createSocket()){s.connect(new InetSocketAddress(ip,FileTransfer.PORT),2500);s.setSoTimeout(2500);DataInputStream check=new DataInputStream(s.getInputStream());if(check.readInt()==FileTransfer.MAGIC){found=ip;break;}}catch(Exception ignored){}
-      String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){status("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");releaseNetwork();return;}a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
+      String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){failJoin("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");return;}a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
      });
     }
-    @Override public void onUnavailable(){a.main.post(()->{if(token==joinGeneration){a.pairing.set(false);status("Wi-Fi connection declined or unavailable.");releaseNetwork();}});}
+    @Override public void onUnavailable(){a.main.post(()->{if(token==joinGeneration){failJoin("Wi-Fi connection declined or unavailable.");}});}
     @Override public void onLost(Network n){a.main.post(()->{if(token==joinGeneration){network=null;a.pairing.set(false);status("Hotspot connection lost. Select receiver again.");a.lost();}});}
    };
    cm.requestNetwork(req,callback,45000);
-   a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){a.pairing.set(false);status("Hotspot connection timed out. Retry.");releaseNetwork();}},60000);
-  }catch(Exception e){a.pairing.set(false);status("Could not join hotspot: "+Nearby.describe(e));releaseNetwork();}
+   a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){failJoin("Hotspot connection timed out. Retry.");}},60000);
+  }catch(Exception e){failJoin("Could not join hotspot: "+Nearby.describe(e));}
  }
+ void failJoin(String message){a.pairing.set(false);releaseNetwork();a.selected="Connection failed • tap device to retry";status(message);a.say(message);a.ui(v->{v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();if(v.foreground&&v.page==1){v.automaticBle(false);v.scanNearby();}});}
  static boolean validIp(String ip){try{return ip.matches("[0-9.]+")&&InetAddress.getByName(ip) instanceof Inet4Address&&ip.split("\\.").length==4;}catch(Exception e){return false;}}
  static boolean sameSubnet(LinkAddress a,String ip){try{byte[] x=a.getAddress().getAddress(),y=InetAddress.getByName(ip).getAddress();if(x.length!=4||y.length!=4)return false;for(int i=0;i<a.getPrefixLength();i++)if(((x[i/8]^y[i/8])&(1<<(7-i%8)))!=0)return false;return true;}catch(Exception e){return false;}}
  void releaseNetwork(){++joinGeneration;ConnectivityManager.NetworkCallback c=callback;callback=null;network=null;if(c!=null)try{cm.unregisterNetworkCallback(c);}catch(Exception ignored){}}
