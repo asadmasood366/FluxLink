@@ -1,4 +1,4 @@
-# FluxLink 0.2
+# FluxLink 0.3
 
 Experimental Android local file sharing and network speed lab. Use on trusted local networks.
 
@@ -8,4 +8,9 @@ Install the same build on both devices. Connect using Wi-Fi, a hotspot or Wi-Fi 
 ## Speed lab
 Start benchmark receiver on one device. Choose a duration (10/30/60 seconds), compare 1/2/4/8/16 streams, or auto tune to compare 1/2/4/8 streams across up to two manually entered receiver addresses. Source addresses can be inferred from interface subnets; this does not guarantee radio routing. Experimental A+B benchmark requires distinct routes and does not prove frequency aggregation. Wi-Fi Direct automatic and requested channel modes depend on firmware and local regulations. MLO reporting describes associated client links only.
 
-Download the APK from GitHub Actions artifacts. Debug signing is temporary: Android may require uninstalling the earlier debug APK before installing an update. Persistent signing secrets and in-app updater are not configured. This is an experimental build, not a device-tested release.
+Download the APK from GitHub Actions artifacts. Debug signing is temporary: Android may require uninstalling the earlier debug APK before installing an update. The in-app updater is implemented. Persistent signing secrets must be configured once before automatic release publishing and compatible updates work. This is an experimental build, not a device-tested release.
+
+## Updates
+On app launch/resume, FluxLink checks the latest GitHub Release if auto-check is enabled and the last successful check was at least six hours ago. Manual checks are available. Downloads require user confirmation; the updater validates SHA-256, package ID, version code and matching signing certificates before requesting installation. Android requires user confirmation and may require allowing installation from FluxLink. File transfers remain local; Internet is only needed for updates. No silent install.
+
+For maintainers: store a private JKS (alias fluxlink, same store/key password) as base64 in the GitHub Actions repository secret FLUXLINK_KEYSTORE_BASE64 and its password in FLUXLINK_KEYSTORE_PASSWORD. Keep the key backup private. Trigger Build FluxLink APK on main after configuring secrets. CI publishes only permanently signed releases. Existing debug APKs may require a one-time uninstall and reinstall; back up received files first. Never commit the key or password.
