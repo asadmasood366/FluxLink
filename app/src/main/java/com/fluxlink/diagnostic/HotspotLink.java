@@ -30,27 +30,47 @@ final class HotspotLink {
   if(closed||server!=null)return;
   BluetoothServerSocket ss=bt.listenUsingRfcommWithServiceRecord("FluxLink",SERVICE);server=ss;
   worker.submit(()->{while(server==ss&&!closed)try{
-   BluetoothSocket s=ss.accept();sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),120,TimeUnit.SECONDS);
-   try{if(!a.receiving||a.files.secret==null)continue;Nearby.exchangeStreams(s.getInputStream(),s.getOutputStream(),false,a.deviceName,this::payload,a::approve,PAYLOAD);receiverStatus("Hotspot ready • waiting for sender");}
+   BluetoothSocket s=ss.accept();sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
+   try{if(!a.receiving||a.files.secret==null)continue;Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload);receiverStatus("Hotspot ready • waiting for sender");}
    catch(Exception e){if(server==ss)receiverStatus("Bluetooth handoff: "+e.getMessage());}
    finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
   }catch(IOException e){if(server==ss)receiverStatus("Bluetooth listener stopped: "+e.getMessage());break;}});
  }
  static void closeSocket(BluetoothSocket s){try{s.close();}catch(IOException ignored){}}
- byte[] payload()throws Exception{
+ byte[] payload(int peerCaps)throws Exception{
   CompletableFuture<byte[]> result=new CompletableFuture<>();
   a.main.post(()->{
    if(closed||!a.receiving||a.files.secret==null){result.completeExceptionally(new IOException("Receiver stopped"));return;}
    if(reservation!=null){completePayload(result);return;}
    if(starting){result.completeExceptionally(new IOException("Hotspot is starting"));return;}
    starting=true;int token=++generation;receiverStatus("Starting private Wi-Fi hotspot…");
-   try{wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback(){
-    @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;reservation=r;a.hotspotStarted();completePayload(result);a.ui(v->v.updateReceive());}
-    @Override public void onFailed(int reason){if(token!=generation)return;starting=false;receiverStatus("Hotspot unavailable ("+reason+"). Turn off existing mobile hotspot and retry.");result.completeExceptionally(new IOException("Hotspot unavailable ("+reason+")"));}
-    @Override public void onStopped(){if(token!=generation)return;starting=false;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
-   },new Handler(Looper.getMainLooper()));}catch(Exception e){starting=false;result.completeExceptionally(e);}
+   int common=capabilities()&peerCaps;
+   int requested=a.bandPreference==2?2:a.bandPreference==1?1:a.bandPreference==3?4:((common&4)!=0?4:(common&2)!=0?2:1);
+   if((common&requested)==0)requested=(common&2)!=0?2:1;
+   int[] attempts=requested==4?new int[]{4,2,0}:requested==2?new int[]{2,0}:new int[]{1,0};
+   startBand(attempts,0,token,result);
+
   });
-  try{return result.get(40,TimeUnit.SECONDS);}catch(Exception e){a.main.post(()->{if(!result.isDone()){++generation;starting=false;result.completeExceptionally(new IOException("Hotspot startup timed out"));}});throw e;}
+  try{return result.get(75,TimeUnit.SECONDS);}catch(Exception e){a.main.post(()->{if(!result.isDone()){++generation;starting=false;result.completeExceptionally(new IOException("Hotspot startup timed out"));}});throw e;}
+ }
+ int capabilities(){int mask=1;try{if(wifi.is5GHzBandSupported())mask|=2;if(Build.VERSION.SDK_INT>=30&&wifi.is6GHzBandSupported()&&!Build.MODEL.equalsIgnoreCase("TB323FU"))mask|=4;}catch(Exception ignored){}return mask;}
+ void startBand(int[] bands,int index,int token,CompletableFuture<byte[]> result){
+  if(closed||token!=generation||!a.receiving){result.completeExceptionally(new IOException("Receiver stopped"));return;}
+  int band=bands[index];if(Build.VERSION.SDK_INT<36)band=0;
+  final int requested=band;
+  receiverStatus("Requesting "+(band==4?"6 GHz":band==2?"5 GHz":band==1?"2.4 GHz":"system-selected")+" hotspot…");
+  WifiManager.LocalOnlyHotspotCallback cb=new WifiManager.LocalOnlyHotspotCallback(){
+   @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r){if(closed||token!=generation||!a.receiving){r.close();result.completeExceptionally(new IOException("Receiver stopped"));return;}starting=false;reservation=r;a.hotspotStarted();completePayload(result);a.ui(v->v.updateReceive());}
+   @Override public void onFailed(int reason){if(token!=generation)return;if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;receiverStatus("Hotspot unavailable ("+reason+"). Try existing Wi-Fi.");result.completeExceptionally(new IOException("Hotspot unavailable ("+reason+")"));}
+   @Override public void onStopped(){if(token!=generation)return;starting=false;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
+  };
+  try{
+   if(band==0){wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
+   String ssid="FluxLink-"+UUID.randomUUID().toString().substring(0,8),pass=UUID.randomUUID().toString().replace("-","");
+   SoftApConfiguration.Builder builder=new SoftApConfiguration.Builder().setSsid(ssid).setPassphrase(pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
+   SoftApConfiguration.Builder.class.getMethod("setBand",int.class).invoke(builder,band);
+   WifiManager.class.getMethod("startLocalOnlyHotspotWithConfiguration",SoftApConfiguration.class,java.util.concurrent.Executor.class,WifiManager.LocalOnlyHotspotCallback.class).invoke(wifi,builder.build(),a.context.getMainExecutor(),cb);
+  }catch(Exception e){if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;result.completeExceptionally(e);}
  }
  void completePayload(CompletableFuture<byte[]> f){
   try{
@@ -69,8 +89,8 @@ final class HotspotLink {
   if(closed||a.sending.get()||!a.pairing.compareAndSet(false,true)){status("Another operation is active");return;}
   releaseNetwork();status("Connecting over Bluetooth…");
   worker.submit(()->{try{
-   bt.cancelDiscovery();BluetoothSocket s=device.createRfcommSocketToServiceRecord(SERVICE);sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),120,TimeUnit.SECONDS);
-   byte[] data;try{s.connect();data=Nearby.exchangeStreams(s.getInputStream(),s.getOutputStream(),true,a.deviceName,null,a::approve,PAYLOAD);}finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
+   bt.cancelDiscovery();BluetoothSocket s=device.createRfcommSocketToServiceRecord(SERVICE);sockets.add(s);ScheduledFuture<?> expiry=timer.schedule(()->closeSocket(s),180,TimeUnit.SECONDS);
+   byte[] data;try{s.connect();data=Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),true,a.deviceName,null,a::approve,PAYLOAD,capabilities(),null);}finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
    DataInputStream in=new DataInputStream(new ByteArrayInputStream(data));String ssid=in.readUTF(),pass=in.readUTF();int security=in.readInt();byte[] key=new byte[24];in.readFully(key);String ips=in.readUTF();
    a.main.post(()->join(ssid,pass,security,key,ips));
   }catch(Exception e){a.pairing.set(false);status("Bluetooth connection failed. Ensure the other device has Receive enabled: "+e.getMessage());}});
