@@ -22,7 +22,7 @@ final class HotspotLink {
  volatile Network network; volatile ConnectivityManager.NetworkCallback callback;
  volatile boolean closed;
  boolean starting;
- int generation,joinGeneration;
+ int generation;volatile int joinGeneration;
  HotspotLink(TransferRuntime a){this.a=a;wifi=(WifiManager)a.context.getSystemService(Context.WIFI_SERVICE);cm=(ConnectivityManager)a.context.getSystemService(Context.CONNECTIVITY_SERVICE);BluetoothManager manager=(BluetoothManager)a.context.getSystemService(Context.BLUETOOTH_SERVICE);bt=manager==null?null:manager.getAdapter();}
  void status(String text){a.main.post(()->{a.btMessage=text;a.ui(v->{v.btStatus.setText(text);v.refreshDiscoveryHud();});});}
  void receiverStatus(String text){a.main.post(()->{a.btReceiveMessage=text;a.ui(v->{v.btReceiveStatus.setText(text);v.refreshDiscoveryHud();});});}
@@ -138,14 +138,14 @@ final class HotspotLink {
    NetworkRequest req=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec.build()).build();
    callback=new ConnectivityManager.NetworkCallback(){
     boolean ready;
-    @Override public void onAvailable(Network n){network=n;}
+    @Override public void onAvailable(Network n){if(!closed&&token==joinGeneration)network=n;}
     @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){
      if(ready||closed||token!=joinGeneration)return;
      ArrayList<String> candidates=new ArrayList<>();
      for(String ip:ips.split(","))if(validIp(ip))for(LinkAddress la:lp.getLinkAddresses())if(la.getAddress() instanceof Inet4Address&&sameSubnet(la,ip)&&!la.getAddress().getHostAddress().equals(ip)){candidates.add(ip);break;}
      for(RouteInfo route:lp.getRoutes())if(route.hasGateway()&&route.getGateway() instanceof Inet4Address)candidates.add(route.getGateway().getHostAddress());
      if(candidates.isEmpty())return;ready=true;network=n;
-     worker.submit(()->{String found=null;for(String ip:new LinkedHashSet<>(candidates))try(Socket s=n.getSocketFactory().createSocket()){s.connect(new InetSocketAddress(ip,FileTransfer.PORT),2500);s.setSoTimeout(2500);DataInputStream check=new DataInputStream(s.getInputStream());if(check.readInt()==FileTransfer.MAGIC){found=ip;break;}}catch(Exception ignored){}
+     worker.submit(()->{String found=null;for(int attempt=0;attempt<3&&found==null;attempt++){for(String ip:new LinkedHashSet<>(candidates)){if(closed||token!=joinGeneration)return;if(a.files.direct.supported(ip,"",key,n,new java.util.concurrent.atomic.AtomicBoolean(false))){found=ip;break;}}if(found==null&&attempt<2)try{Thread.sleep(500);}catch(InterruptedException e){Thread.currentThread().interrupt();return;}}
       String dest=found;a.main.post(()->{if(closed||token!=joinGeneration)return;a.pairing.set(false);if(dest==null){failJoin("Hotspot joined but receiver not reachable. Retry or use manual Wi-Fi.");return;}a.paired(dest,key,"Connected via private Wi-Fi hotspot ✓");status("Bluetooth handoff complete • Wi-Fi transfers ready");});
      });
     }
