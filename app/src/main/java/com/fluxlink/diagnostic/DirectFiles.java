@@ -21,14 +21,14 @@ final class DirectFiles {
  static final int PART=32*1024*1024, MAX_PARTS=4096, PROBE=4*1024*1024;
  static final long MAX=1L*PART*MAX_PARTS, TTL=24L*3600000;
  final FileTransfer owner; final File root;
- final Map<String,State> states=new HashMap<>();
+ final Map<String,State> states=new ConcurrentHashMap<>();
  final ExecutorService hashing=Executors.newFixedThreadPool(2);
  final Map<String,Tuning> tuning=new ConcurrentHashMap<>();
  static final class Tuning{final int lanes;final long at=SystemClock.elapsedRealtime();Tuning(int n){lanes=n;}}
  final class State {
   final File file;final String id,name;final long size;final Uri uri;final byte[] map;
   final Set<Integer> writing=new HashSet<>();final Object hashLock=new Object();final AtomicBoolean scheduled=new AtomicBoolean();
-  MessageDigest hash;int hashed;String digest;boolean published;long lastReport;long started=System.nanoTime();
+  MessageDigest hash;int hashed;String digest;volatile boolean published;long lastReport;long started=System.nanoTime();
   State(File f,String i,String n,long z,Uri u,byte[] m,boolean p)throws Exception{file=f;id=i;name=n;size=z;uri=u;map=m;published=p;hash=MessageDigest.getInstance("SHA-256");}
   synchronized void persist()throws IOException{AtomicFile a=new AtomicFile(file);FileOutputStream raw=a.startWrite();try{DataOutputStream d=new DataOutputStream(raw);d.writeUTF(id);d.writeUTF(name);d.writeLong(size);d.writeUTF(uri.toString());d.writeBoolean(published);d.writeInt(map.length);d.write(map);d.flush();a.finishWrite(raw);}catch(IOException|RuntimeException e){a.failWrite(raw);throw e;}}
   synchronized long bytes(){long n=0;for(int i=0;i<map.length;i++)if(map[i]==1)n+=length(size,i);return n;}
@@ -67,7 +67,7 @@ final class DirectFiles {
   }if(st.hashed==st.map.length)st.digest=hex(st.hash.digest());
   }catch(Exception e){st.hash=MessageDigest.getInstance("SHA-256");st.hashed=0;st.digest=null;throw e;}
  }}
- void schedule(State st){if(st.published||!st.scheduled.compareAndSet(false,true))return;hashing.execute(()->{try{verifyAvailable(st);}catch(Exception ignored){}finally{st.scheduled.set(false);}});}
+ void schedule(State st){if(st.published||!st.scheduled.compareAndSet(false,true))return;hashing.execute(()->{boolean ok=false;try{verifyAvailable(st);ok=true;}catch(Exception ignored){}finally{st.scheduled.set(false);if(ok&&!st.published){boolean more;synchronized(st.hashLock){synchronized(st){more=st.hashed<st.map.length&&st.map[st.hashed]==1;}}if(more)schedule(st);}}});}
  void receive(FileTransfer.Session s)throws Exception{
   DataInputStream d=new DataInputStream(new ByteArrayInputStream(s.read()));int op=d.readUnsignedByte();String id=d.readUTF(),name=FileTransfer.safeName(d.readUTF());long size=d.readLong();int unused=d.readInt();if(d.available()!=0)throw new IOException("Bad direct command");
   if(op==0){ack(s);return;}
@@ -87,7 +87,7 @@ final class DirectFiles {
   if(op==4){synchronized(st){if(!st.complete())throw new IOException("Missing chunks");if(st.published){ack(s);return;}}
    owner.log.accept("Receiving "+name+" • verifying SHA-256");
    verifyAvailable(st);
-   synchronized(st){if(st.published){ack(s);return;}if(!id.equals(st.digest)){owner.resolver.delete(st.uri,null,null);new AtomicFile(st.file).delete();synchronized(this){states.remove(st.file.getName());}throw new IOException("Whole-file SHA-256 mismatch; restart required");}
+   synchronized(st){if(st.published){ack(s);return;}if(!id.equals(st.digest)){owner.resolver.delete(st.uri,null,null);new AtomicFile(st.file).delete();states.remove(st.file.getName());throw new IOException("Whole-file SHA-256 mismatch; restart required");}
     ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);if(owner.resolver.update(st.uri,done,null,null)!=1)throw new IOException("Cannot publish verified file");st.published=true;st.persist();ack(s);owner.log.accept(FileTransfer.progress("Saved Downloads/FluxLink/"+name,size,size,st.started));
    }return;
   }
@@ -110,7 +110,7 @@ final class DirectFiles {
   if(size<128L*1024*1024||size>MAX||!supported(dst,source,key,net,cancel))return false;
   try{ParcelFileDescriptor fd=owner.resolver.openFileDescriptor(uri,"r");if(fd==null)return false;try(FileInputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd)){if(in.getChannel().size()!=size)return false;in.getChannel().position(0);}}catch(Exception e){return false;}
   final String fn=name;final long len=size;owner.log.accept("Sending "+fn+" • preparing integrity and link");
-  Future<Integer> tune=hashing.submit(()->tune(dst,source,key,net,cancel));MessageDigest sha=MessageDigest.getInstance("SHA-256");long count=0;try(InputStream in=owner.resolver.openInputStream(uri)){if(in==null)throw new IOException("Source unavailable");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancel.get())throw new IOException("Cancelled");sha.update(b,0,n);count+=n;}}
+  Future<Integer> tune=java.util.concurrent.CompletableFuture.supplyAsync(()->tune(dst,source,key,net,cancel));MessageDigest sha=MessageDigest.getInstance("SHA-256");long count=0;try(InputStream in=owner.resolver.openInputStream(uri)){if(in==null)throw new IOException("Source unavailable");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancel.get())throw new IOException("Cancelled");sha.update(b,0,n);count+=n;}}
   if(count!=len)throw new IOException("Source changed");final String id=hex(sha.digest());int chosen=tune.get();
   byte[] map=call(dst,source,key,net,cancel,15000,s->{command(s,2,id,fn,len);return s.read();});if(map.length!=parts(len))throw new IOException("Invalid resume map");
   ConcurrentLinkedQueue<Integer> queue=new ConcurrentLinkedQueue<>();AtomicLong bytes=new AtomicLong();for(int i=0;i<map.length;i++){if(map[i]==1)bytes.addAndGet(length(len,i));else if(map[i]==0)queue.add(i);else throw new IOException("Bad resume map");}
