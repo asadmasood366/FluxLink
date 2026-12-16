@@ -46,7 +46,8 @@ final class FileTransfer {
    s.setSoTimeout(30000);in=new DataInputStream(new BufferedInputStream(s.getInputStream(),CHUNK));out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),CHUNK));
    byte[] challenge=new byte[32];
    if(sender){if(in.readInt()!=MAGIC)throw new IOException("Incompatible file receiver");in.readFully(challenge);}else{RANDOM.nextBytes(challenge);out.writeInt(MAGIC);out.write(challenge);out.flush();}
-   Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret,"HmacSHA256"));mac.update("FluxLink file session v2".getBytes(StandardCharsets.UTF_8));key=new SecretKeySpec(mac.doFinal(challenge),"AES");
+   byte[] senderSalt=new byte[32];if(sender){RANDOM.nextBytes(senderSalt);out.write(senderSalt);out.flush();}else in.readFully(senderSalt);
+   Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret,"HmacSHA256"));mac.update("FluxLink file session v2".getBytes(StandardCharsets.UTF_8));mac.update(challenge);key=new SecretKeySpec(mac.doFinal(senderSalt),"AES");
    writeDirection=sender?1:2;readDirection=sender?2:1;
   }
   byte[] transform(int mode,int direction,long seq,byte[] data,int length)throws Exception {
