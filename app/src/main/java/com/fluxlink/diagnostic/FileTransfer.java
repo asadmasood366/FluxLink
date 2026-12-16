@@ -79,7 +79,7 @@ final class FileTransfer {
    byte[] digest=session.read();if((expected>=0&&count!=expected)||!MessageDigest.isEqual(sha.digest(),digest))throw new IOException("File integrity check failed");
    ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);if(resolver.update(pending,done,null,null)!=1)throw new IOException("Could not publish file");published=true;
    session.write(new byte[]{1},1);session.flush();log.accept(progress("Saved Downloads/FluxLink/"+name,count,expected,start));
-  }catch(Exception e){log.accept("File receive failed: "+e.getClass().getSimpleName()+": "+e.getMessage());}
+  }catch(Exception e){if(!(e instanceof EOFException&&pending==null))log.accept("File receive failed: "+e.getClass().getSimpleName()+": "+e.getMessage());}
   finally{if(pending!=null&&!published)try{resolver.delete(pending,null,null);}catch(Exception ignored){}sockets.remove(socket);}
  }
  static String progress(String label,long count,long expected,long start){double secs=Math.max(.001,(System.nanoTime()-start)/1e9);return String.format(Locale.US,"%s: %.1f MB%s | %.1f MB/s",label,count/1e6,expected>=0?String.format(Locale.US," / %.1f MB",expected/1e6):"",count/1e6/secs);}
