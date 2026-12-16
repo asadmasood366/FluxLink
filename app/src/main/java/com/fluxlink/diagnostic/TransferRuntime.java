@@ -22,6 +22,7 @@ final class TransferRuntime {
  Nearby nearby;
  HotspotLink hotspot;
  volatile boolean receiving;
+ volatile int bandPreference; volatile boolean parallelEnabled;
  boolean dedicated,restoreWifi; long idleSince; final Runnable idleCheck=new Runnable(){public void run(){if(hotspot.reservation==null)return;if(files.incoming.get()>0){idleSince=android.os.SystemClock.elapsedRealtime();}else if(android.os.SystemClock.elapsedRealtime()-idleSince>=300000){finishHotspot();return;}main.postDelayed(this,15000);}};
  volatile String deviceName;
  private volatile WeakReference<MainActivity> screen=new WeakReference<>(null);
@@ -32,7 +33,7 @@ final class TransferRuntime {
  volatile TransferService service;
  TransferRuntime(Context c){
   context=c;deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
-  files=new FileTransfer(c.getContentResolver(),this::say);
+  files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
   dedicated=c.getSharedPreferences("flux_runtime",0).getBoolean("dedicated",true);restoreWifi=c.getSharedPreferences("flux_runtime",0).getBoolean("restoreWifi",false);files.endSession=()->main.postDelayed(()->{if(hotspot.reservation!=null&&files.incoming.get()==0)finishHotspot();},1200);
   nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say);
   hotspot=new HotspotLink(this);
@@ -69,12 +70,14 @@ final class TransferRuntime {
   cancelled.set(false);try{startService();}catch(Exception e){sending.set(false);throw e;}
   List<Uri> list=new ArrayList<>(uris);lastSendProgress="";sendMessage="Sending "+list.size()+" file(s)…";notifyState();
   pool.submit(()->{
-   ExecutorService lanes=Executors.newFixedThreadPool(Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
-   try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{files.send(u,dst,source,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
+   ExecutorService lanes=Executors.newFixedThreadPool(parallelEnabled?1:Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
+   try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{if(!parallelEnabled||!files.parallel.send(u,dst,source,secret,network,cancelled))files.send(u,dst,source,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
    catch(Exception e){say("Send failed: "+e.getMessage());}
    finally{lanes.shutdownNow();if(network!=null)try{files.finishSession(dst,secret,network);}catch(Exception e){say("Hotspot cleanup not acknowledged; receiver idle timeout will close it.");}for(Uri u:list)try{context.getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}main.post(()->{sending.set(false);if(network!=null){hotspot.releaseNetwork();ip="";key="";selected="Transfer finished • hotspot released";ui(a->a.restoreRuntime());}notifyState();stopIfIdle();});}
   });
  }
+ void setParallel(boolean value){parallelEnabled=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("parallel",value).apply();}
+ void setBand(int value){bandPreference=value;context.getSharedPreferences("flux_runtime",0).edit().putInt("band",value).apply();}
  void setDedicated(boolean value){dedicated=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("dedicated",value).apply();}
  void markRestore(boolean value){restoreWifi=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("restoreWifi",value).apply();}
  void hotspotStarted(){idleSince=android.os.SystemClock.elapsedRealtime();main.removeCallbacks(idleCheck);main.postDelayed(idleCheck,15000);}
