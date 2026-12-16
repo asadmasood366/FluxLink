@@ -45,8 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            test -n "$FLUXLINK_KEYSTORE_PASSWORD"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$FLUXLINK_KEYSTORE_PASSWORD" ]; then
             export FLUXLINK_KEYSTORE_PATH="$RUNNER_TEMP/fluxlink.jks"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$FLUXLINK_KEYSTORE_PATH"
             chmod 600 "$FLUXLINK_KEYSTORE_PATH"
@@ -55,10 +54,8 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk dist/FluxLink.apk
             echo 'persistent=true' >> "$GITHUB_OUTPUT"
           else
-            gradle --no-daemon :app:assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk dist/FluxLink.apk
-            echo 'persistent=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Temporary debug signing; future versions may require reinstall.'
+            echo '::error::Both permanent FluxLink signing secrets are required for releases.'
+            exit 1
           fi
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/FluxLink.apk
           (cd dist && sha256sum FluxLink.apk > SHA256SUMS.txt)
