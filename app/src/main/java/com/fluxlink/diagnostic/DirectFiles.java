@@ -85,7 +85,7 @@ final class DirectFiles {
   DataInputStream d=new DataInputStream(new ByteArrayInputStream(s.read()));int op=d.readUnsignedByte();String id=d.readUTF(),name=FileTransfer.safeName(d.readUTF());long size=d.readLong();int unused=d.readInt();if(d.available()!=0)throw new IOException("Bad direct command");
   if(op==0){ack(s);return;}
   if(op==5){byte[] caps=ByteBuffer.allocate(4).putInt(FileTransfer.MAX_DATA_LANES).array();s.write(caps,caps.length);s.flush();return;}
-  if(op==6){byte[] caps=ByteBuffer.allocate(4).putInt(FileTransfer.MAX_RECORD).array();s.write(caps,caps.length);s.flush();return;}
+  if(op==6){byte[] caps=ByteBuffer.allocate(4).putInt(Runtime.getRuntime().maxMemory()<192L*MIB?FileTransfer.CHUNK:FileTransfer.MAX_RECORD).array();s.write(caps,caps.length);s.flush();return;}
   if(op==1){int count=0;while(count<PROBE){byte[] b=s.read();if(b.length==0||count+b.length>PROBE)throw new IOException("Bad probe");count+=b.length;}ack(s);return;}
   if(op==2){prune();State st=state(id,name,size,true);synchronized(st){st.persist();s.write(st.map.clone(),st.map.length);s.flush();}schedule(st);return;}
   State st=state(id,name,size,false);
@@ -117,7 +117,7 @@ final class DirectFiles {
  }
  void command(FileTransfer.Session s,int op,String id,String name,long size)throws Exception{command(s,op,id,name,size,0);}
  void command(FileTransfer.Session s,int op,String id,String name,long size,int extra)throws Exception{byte[] m=ParallelFiles.meta(op,id,name,size,extra);s.write(m,m.length);s.flush();}
- int remoteRecord(String dst,String source,byte[] key,Network net,AtomicBoolean cancel){if(!largeRecords)return FileTransfer.CHUNK;try{return call(dst,source,key,net,cancel,3000,s->{command(s,6,"","",0);byte[] caps=s.read();return caps.length==4&&ByteBuffer.wrap(caps).getInt()>=FileTransfer.MAX_RECORD?FileTransfer.MAX_RECORD:FileTransfer.CHUNK;});}catch(Exception e){return FileTransfer.CHUNK;}}
+ int remoteRecord(String dst,String source,byte[] key,Network net,AtomicBoolean cancel){if(!largeRecords||Runtime.getRuntime().maxMemory()<192L*MIB)return FileTransfer.CHUNK;try{return call(dst,source,key,net,cancel,3000,s->{command(s,6,"","",0);byte[] caps=s.read();return caps.length==4&&ByteBuffer.wrap(caps).getInt()>=FileTransfer.MAX_RECORD?FileTransfer.MAX_RECORD:FileTransfer.CHUNK;});}catch(Exception e){return FileTransfer.CHUNK;}}
  boolean supported(String dst,String source,byte[] key,Network net,AtomicBoolean cancel){try{return call(dst,source,key,net,cancel,3000,s->{command(s,0,"","",0);requireAck(s);return true;});}catch(Exception e){return false;}}
  double probe(String dst,String source,byte[] key,Network net,AtomicBoolean cancel,int lanes,int buffer)throws Exception{
   ExecutorService ex=Executors.newFixedThreadPool(lanes);long start=System.nanoTime();try{List<Future<?>> fs=new ArrayList<>();for(int i=0;i<lanes;i++)fs.add(ex.submit(()->{call(dst,source,key,net,cancel,5000,buffer,s->{command(s,1,"","",0);byte[] b=new byte[FileTransfer.CHUNK];for(int n=0;n<PROBE;n+=b.length){if(cancel.get())throw new IOException("Cancelled");s.write(b,b.length);}s.flush();requireAck(s);return null;});return null;}));for(Future<?> f:fs)f.get();return lanes*PROBE/1e6/Math.max(.001,(System.nanoTime()-start)/1e9);}finally{ex.shutdownNow();if(!ex.awaitTermination(12,TimeUnit.SECONDS))throw new IOException("Probe connections still active");}
