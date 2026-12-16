@@ -70,5 +70,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v0.8.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" dist/FluxLink.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FluxLink $TAG" --notes "Automatically compiled and signed FluxLink Android build. Adaptive hotspot band negotiation, authenticated route probes and optional resumable parallel file transfers." --latest
+          TAG="v0.9.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/FluxLink.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FluxLink $TAG" --notes "Automatically compiled and signed FluxLink Android build. Automatic BLE discovery, direct-position resumable parallel engine, up to eight tuned streams and separate data-phase throughput metrics." --latest
