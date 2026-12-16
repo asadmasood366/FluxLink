@@ -57,6 +57,7 @@ final class TransferRuntime {
   MainActivity a=screen();if(a!=null&&!a.isDestroyed())a.say(s);
   notifyState();
  });}
+ void clearHistory(){log.clear();}
  String history(){return String.join("\n",log);}
  int approve(String name,String code)throws Exception{MainActivity a=screen();return a!=null&&!a.isDestroyed()?a.approve(name,code):0;}
  boolean busy(){return receiving||sending.get()||pairing.get();}
