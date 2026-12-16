@@ -34,7 +34,7 @@ final class HotspotLink {
    try{if(!a.receiving||a.files.secret==null)continue;Nearby.exchangeExtended(s.getInputStream(),s.getOutputStream(),false,a.deviceName,null,a::approve,PAYLOAD,0,this::payload,a.trust);receiverStatus("Hotspot ready • waiting for sender");}
    catch(Exception e){if(server==ss)receiverStatus("Bluetooth handoff: "+e.getMessage());}
    finally{expiry.cancel(false);sockets.remove(s);closeSocket(s);}
-  }catch(IOException e){if(server==ss)receiverStatus("Bluetooth listener stopped: "+e.getMessage());break;}});
+  }catch(IOException e){if(server==ss){server=null;try{ss.close();}catch(IOException ignored){}receiverStatus("Bluetooth listener stopped: "+e.getMessage());}break;}});
  }
  static void closeSocket(BluetoothSocket s){try{s.close();}catch(IOException ignored){}}
  byte[] payload(int peerCaps)throws Exception{
