@@ -19,7 +19,7 @@ import javax.crypto.*;
 import javax.crypto.spec.*;
 
 final class FileTransfer {
- static final int PORT=47632, MAGIC=0x464c4632, CHUNK=256*1024;
+ static final int PORT=47632, MAGIC=0x464c4632, CHUNK=256*1024, MAX_RECORD=1024*1024;
  static final SecureRandom RANDOM=new SecureRandom();
  final ContentResolver resolver;
  final Consumer<String> log;
@@ -49,9 +49,9 @@ final class FileTransfer {
  void cancelSending(){for(Socket s:outgoing)try{s.close();}catch(IOException ignored){}}
  void close(){stop();cancelSending();workers.shutdownNow();}
  static final class Session {
-  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final Cipher encrypt,decrypt;final int writeDirection,readDirection;final byte[] cipherOut=new byte[CHUNK+16],cipherIn=new byte[CHUNK+16];final byte[] writeNonce=new byte[12],readNonce=new byte[12];long written=0,read=0;
+  final DataInputStream in;final DataOutputStream out;final SecretKeySpec key;final Cipher encrypt,decrypt;final int writeDirection,readDirection;byte[] cipherOut=new byte[CHUNK+16],cipherIn=new byte[CHUNK+16];final byte[] writeNonce=new byte[12],readNonce=new byte[12];long written=0,read=0;
   Session(Socket s,byte[] secret,boolean sender)throws Exception {
-   s.setSoTimeout(30000);in=new DataInputStream(new BufferedInputStream(s.getInputStream(),CHUNK));out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),CHUNK));
+   s.setSoTimeout(30000);s.setTcpNoDelay(true);in=new DataInputStream(new BufferedInputStream(s.getInputStream(),CHUNK));out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream(),CHUNK));
    byte[] challenge=new byte[32];
    if(sender){if(in.readInt()!=MAGIC)throw new IOException("Incompatible file receiver");in.readFully(challenge);}else{RANDOM.nextBytes(challenge);out.writeInt(MAGIC);out.write(challenge);out.flush();}
    byte[] senderSalt=new byte[32];if(sender){RANDOM.nextBytes(senderSalt);out.write(senderSalt);out.flush();}else in.readFully(senderSalt);
@@ -61,8 +61,17 @@ final class FileTransfer {
   byte[] transform(int mode,int direction,long seq,byte[] data,int length)throws Exception {
    Cipher c=mode==Cipher.ENCRYPT_MODE?encrypt:decrypt;byte[] nonce=mode==Cipher.ENCRYPT_MODE?writeNonce:readNonce;ByteBuffer.wrap(nonce).putInt(direction).putLong(seq);c.init(mode,key,new GCMParameterSpec(128,nonce));return c.doFinal(data,0,length);
   }
-  void write(byte[] b,int n)throws Exception {if(n<0||n>CHUNK)throw new IOException("Record too large");ByteBuffer.wrap(writeNonce).putInt(writeDirection).putLong(written++);encrypt.init(Cipher.ENCRYPT_MODE,key,new GCMParameterSpec(128,writeNonce));int length=encrypt.doFinal(b,0,n,cipherOut,0);out.writeInt(length);out.write(cipherOut,0,length);}
+  void write(byte[] b,int n)throws Exception {if(n<0||n>MAX_RECORD||n>b.length)throw new IOException("Record too large");if(cipherOut.length<n+16)cipherOut=new byte[n+16];ByteBuffer.wrap(writeNonce).putInt(writeDirection).putLong(written++);encrypt.init(Cipher.ENCRYPT_MODE,key,new GCMParameterSpec(128,writeNonce));int length=encrypt.doFinal(b,0,n,cipherOut,0);out.writeInt(length);out.write(cipherOut,0,length);}
   byte[] read()throws Exception {int n=in.readInt();if(n<16||n>CHUNK+16)throw new IOException("Invalid record length");in.readFully(cipherIn,0,n);return transform(Cipher.DECRYPT_MODE,readDirection,read++,cipherIn,n);}
+  // Direct-engine data only: authenticate the entire record before exposing plaintext.
+  int readInto(byte[] plain)throws Exception {
+   int n=in.readInt();if(n<16||n>MAX_RECORD+16||n-16>plain.length)throw new IOException("Invalid record length");
+   if(cipherIn.length<n)cipherIn=new byte[n];
+   in.readFully(cipherIn,0,n);
+   ByteBuffer.wrap(readNonce).putInt(readDirection).putLong(read++);
+   decrypt.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,readNonce));
+   return decrypt.doFinal(cipherIn,0,n,plain,0);
+  }
   void flush()throws IOException{out.flush();}
  }
  static String safeName(String n){String clean=n.replaceAll("[\\\\/\\p{Cntrl}]","_").trim();if(clean.isEmpty()||clean.equals(".")||clean.equals(".."))clean="received-file";if(clean.length()>180)clean=clean.substring(0,180);return clean;}
