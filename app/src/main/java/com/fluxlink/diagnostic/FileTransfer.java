@@ -28,6 +28,8 @@ final class FileTransfer {
  final Set<Socket> outgoing=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
  volatile ServerSocket listener;
  volatile byte[] secret;
+ volatile Runnable endSession; final java.util.concurrent.atomic.AtomicInteger incoming=new java.util.concurrent.atomic.AtomicInteger();
+ static final String END_SESSION="FluxLink-session-end-v6";
  FileTransfer(ContentResolver resolver,Consumer<String> log){this.resolver=resolver;this.log=log;}
  static byte[] random(int n){byte[] b=new byte[n];RANDOM.nextBytes(b);return b;}
  static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);}
@@ -63,10 +65,10 @@ final class FileTransfer {
  static String safeName(String n){String clean=n.replaceAll("[\\\\/\\p{Cntrl}]","_").trim();if(clean.isEmpty()||clean.equals(".")||clean.equals(".."))clean="received-file";if(clean.length()>180)clean=clean.substring(0,180);return clean;}
  static byte[] header(String name,long size)throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();DataOutputStream d=new DataOutputStream(b);d.writeUTF(safeName(name));d.writeLong(size);d.flush();return b.toByteArray();}
  void receive(Socket socket,byte[] key){
-  Uri pending=null;boolean published=false;
+  Uri pending=null;boolean published=false,ended=false;incoming.incrementAndGet();
   try(Socket s=socket){
    Session session=new Session(s,key,false);
-   byte[] h=session.read();DataInputStream d=new DataInputStream(new ByteArrayInputStream(h));String name=safeName(d.readUTF());long expected=d.readLong();if(expected< -1||d.available()!=0)throw new IOException("Invalid file metadata");
+   byte[] h=session.read();DataInputStream d=new DataInputStream(new ByteArrayInputStream(h));String name=safeName(d.readUTF());long expected=d.readLong();if(expected==-2&&name.equals(END_SESSION)&&d.available()==0){session.write(new byte[]{1},1);session.flush();ended=true;return;}if(expected< -1||d.available()!=0)throw new IOException("Invalid file metadata");
    ContentValues cv=new ContentValues();cv.put(MediaStore.MediaColumns.DISPLAY_NAME,name);cv.put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream");cv.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/FluxLink");cv.put(MediaStore.MediaColumns.IS_PENDING,1);
    pending=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,cv);if(pending==null)throw new IOException("Unable to create Downloads file");
    long count=0,start=System.nanoTime(),last=start;MessageDigest sha=MessageDigest.getInstance("SHA-256");
@@ -81,7 +83,14 @@ final class FileTransfer {
    ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);if(resolver.update(pending,done,null,null)!=1)throw new IOException("Could not publish file");published=true;
    session.write(new byte[]{1},1);session.flush();log.accept(progress("Saved Downloads/FluxLink/"+name,count,expected,start));
   }catch(Exception e){if(!(e instanceof EOFException&&pending==null))log.accept("File receive failed: "+e.getClass().getSimpleName()+": "+e.getMessage());}
-  finally{if(pending!=null&&!published)try{resolver.delete(pending,null,null);}catch(Exception ignored){}sockets.remove(socket);}
+  finally{if(pending!=null&&!published)try{resolver.delete(pending,null,null);}catch(Exception ignored){}sockets.remove(socket);incoming.decrementAndGet();if(ended&&endSession!=null)endSession.run();}
+ }
+ void finishSession(String dst,byte[] key,android.net.Network network)throws Exception{
+  try(Socket s=network.getSocketFactory().createSocket()){
+   s.connect(new InetSocketAddress(dst,PORT),3500);Session session=new Session(s,key,true);s.setSoTimeout(4000);
+   byte[] h=header(END_SESSION,-2);session.write(h,h.length);session.flush();
+   if(!Arrays.equals(session.read(),new byte[]{1}))throw new IOException("Hotspot close not acknowledged");
+  }
  }
  static String progress(String label,long count,long expected,long start){double secs=Math.max(.001,(System.nanoTime()-start)/1e9);return String.format(Locale.US,"%s: %.1f MB%s | %.1f MB/s",label,count/1e6,expected>=0?String.format(Locale.US," / %.1f MB",expected/1e6):"",count/1e6/secs);}
  void send(Uri uri,String dst,String source,byte[] key)throws Exception{send(uri,dst,source,key,null);}
