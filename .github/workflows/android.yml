@@ -50,7 +50,7 @@ jobs:
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$FLUXLINK_KEYSTORE_PATH"
             chmod 600 "$FLUXLINK_KEYSTORE_PATH"
             trap 'rm -f "$FLUXLINK_KEYSTORE_PATH"' EXIT
-            gradle --no-daemon :app:assembleRelease
+            gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
             cp app/build/outputs/apk/release/app-release.apk dist/FluxLink.apk
             echo 'persistent=true' >> "$GITHUB_OUTPUT"
           else
@@ -70,5 +70,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v0.14.${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" dist/FluxLink.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FluxLink $TAG" --notes "Automatically compiled and signed FluxLink Android build. Faster Bluetooth handoff, early compatible hotspot preparation, parallel authenticated reachability checks and connection timing." --latest
+          TAG="v0.15.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/FluxLink.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FluxLink $TAG" --notes "Automatically compiled and signed FluxLink Android build. Larger negotiated encrypted records, reusable receive buffers, sequential writes within durable chunks, and a loopback regression test." --latest
