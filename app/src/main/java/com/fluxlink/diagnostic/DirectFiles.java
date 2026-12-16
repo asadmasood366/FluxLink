@@ -20,7 +20,7 @@ final class DirectFiles {
  static final String CMD="FluxLink-direct-v9";
  static final int PART=32*1024*1024, MAX_PARTS=4096, PROBE=4*1024*1024;
  static final long MAX=1L*PART*MAX_PARTS, TTL=24L*3600000;
- final FileTransfer owner; final File root;
+ final FileTransfer owner; final File root; volatile boolean concurrentVerify=false;
  final Map<String,State> states=new ConcurrentHashMap<>();
  final ExecutorService hashing=Executors.newFixedThreadPool(2);
  final Map<String,Tuning> tuning=new ConcurrentHashMap<>();
@@ -67,7 +67,7 @@ final class DirectFiles {
   }if(st.hashed==st.map.length)st.digest=hex(st.hash.digest());
   }catch(Exception e){st.hash=MessageDigest.getInstance("SHA-256");st.hashed=0;st.digest=null;throw e;}
  }}
- void schedule(State st){if(st.published||!st.scheduled.compareAndSet(false,true))return;hashing.execute(()->{boolean ok=false;try{verifyAvailable(st);ok=true;}catch(Exception ignored){}finally{st.scheduled.set(false);if(ok&&!st.published){boolean more;synchronized(st.hashLock){synchronized(st){more=st.hashed<st.map.length&&st.map[st.hashed]==1;}}if(more)schedule(st);}}});}
+ void schedule(State st){if(!concurrentVerify||st.published||!st.scheduled.compareAndSet(false,true))return;hashing.execute(()->{boolean ok=false;try{verifyAvailable(st);ok=true;}catch(Exception ignored){}finally{st.scheduled.set(false);if(ok&&!st.published){boolean more;synchronized(st.hashLock){synchronized(st){more=st.hashed<st.map.length&&st.map[st.hashed]==1;}}if(more)schedule(st);}}});}
  void receive(FileTransfer.Session s)throws Exception{
   DataInputStream d=new DataInputStream(new ByteArrayInputStream(s.read()));int op=d.readUnsignedByte();String id=d.readUTF(),name=FileTransfer.safeName(d.readUTF());long size=d.readLong();int unused=d.readInt();if(d.available()!=0)throw new IOException("Bad direct command");
   if(op==0){ack(s);return;}
@@ -128,7 +128,7 @@ final class DirectFiles {
    }return null;
   }));for(Future<?> f:jobs)f.get();}finally{ex.shutdownNow();}
   if(cancel.get())throw new IOException("Cancelled");if(fatal.get()!=null)throw fatal.get();if(bytes.get()!=len||!queue.isEmpty())throw new IOException("Incomplete transfer; reselect file to resume");
-  double wire=(len-resumed)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9);owner.log.accept(String.format(Locale.US,"Data phase: %.1f MB/s • final integrity check",wire));owner.log.accept("Sending "+fn+" • verifying destination");
+  double wire=(len-resumed)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9);owner.log.accept(String.format(Locale.US,"Data phase: %.1f MB/s • final integrity check",wire));owner.log.accept(String.format(Locale.US,"Data sent %s: %.1f MB / %.1f MB | %.1f MB/s",fn,len/1e6,len/1e6,wire));
   call(dst,source,key,net,cancel,300000,s->{command(s,4,id,fn,len);requireAck(s);return null;});
   owner.log.accept(FileTransfer.progress("Sent and verified "+fn,len,len,totalStart));return true;
  }
