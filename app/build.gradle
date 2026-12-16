@@ -8,7 +8,7 @@ android {
   minSdk 29
   targetSdk 35
   versionCode = buildNumber
-  versionName = "0.14.${buildNumber}"
+  versionName = "0.15.${buildNumber}"
  }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  def keyPath = System.getenv('FLUXLINK_KEYSTORE_PATH')
@@ -18,4 +18,4 @@ android {
  }
 }
 
-dependencies { implementation 'com.google.zxing:core:3.5.3' }
+dependencies { implementation 'com.google.zxing:core:3.5.3'; testImplementation 'junit:junit:4.13.2' }
