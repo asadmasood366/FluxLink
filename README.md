@@ -1,4 +1,4 @@
-# FluxLink 0.5
+# FluxLink 0.6
 
 Experimental Android local file sharing and network speed lab. Use on trusted local networks.
 
@@ -20,3 +20,6 @@ Use Home, Send, Receive and Settings. Connect devices to the same Wi-Fi or hotsp
 
 ## Bluetooth to Wi-Fi handoff
 Start Receive and approve Bluetooth discoverability. On Send, tap Find nearby via Bluetooth and select the receiving phone or tablet (device list can include non-FluxLink devices). Compare the eight-digit pairing code on both screens. The receiver requests an Android local-only hotspot; credentials and transfer secret are encrypted in the authenticated pairing session. On the sender, accept Android's Wi-Fi connection confirmation. File sockets are bound to the requested network. Stop receiving to close the app-created hotspot. No internet or root is required. Android chooses hotspot band and may refuse if tethering is already active; use existing manual 6 GHz hotspot and Wi-Fi discovery as fallback. This feature is experimental and requires physical device testing.
+
+## Background transfers and dedicated hotspot mode
+The app uses a connected-device foreground service, application-owned file/network runtime and CPU/Wi-Fi locks during active sharing. Notifications display progress and offer Stop. Normal app switching should not cancel transfers; force-stop, process death, network loss and vendor restrictions may still interrupt them. No resume yet. Use dedicated hotspot mode on the receiver to open system Wi-Fi settings before sharing; Android does not allow ordinary apps to toggle Wi-Fi silently. The receiver automatically closes its app-created hotspot after an authenticated end-of-batch command, or after five minutes without active incoming connections. The sender releases its requested Wi-Fi network after the batch. Android normally returns to a previously available saved network; if receiver Wi-Fi was manually disabled, FluxLink prompts to restore it. User-created mobile hotspots are not controlled. Test on both devices before relying on background operation.
