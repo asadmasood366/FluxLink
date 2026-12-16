@@ -24,8 +24,8 @@ final class HotspotLink {
  boolean starting;
  int generation,joinGeneration;
  HotspotLink(TransferRuntime a){this.a=a;wifi=(WifiManager)a.context.getSystemService(Context.WIFI_SERVICE);cm=(ConnectivityManager)a.context.getSystemService(Context.CONNECTIVITY_SERVICE);BluetoothManager manager=(BluetoothManager)a.context.getSystemService(Context.BLUETOOTH_SERVICE);bt=manager==null?null:manager.getAdapter();}
- void status(String text){a.main.post(()->{a.btMessage=text;a.ui(v->v.btStatus.setText(text));});}
- void receiverStatus(String text){a.main.post(()->{a.btReceiveMessage=text;a.ui(v->v.btReceiveStatus.setText(text));});}
+ void status(String text){a.main.post(()->{a.btMessage=text;a.ui(v->{v.btStatus.setText(text);v.refreshDiscoveryHud();});});}
+ void receiverStatus(String text){a.main.post(()->{a.btReceiveMessage=text;a.ui(v->{v.btReceiveStatus.setText(text);v.refreshDiscoveryHud();});});}
  void listen()throws IOException{
   if(closed||server!=null)return;
   BluetoothServerSocket ss=bt.listenUsingRfcommWithServiceRecord("FluxLink",SERVICE);server=ss;
