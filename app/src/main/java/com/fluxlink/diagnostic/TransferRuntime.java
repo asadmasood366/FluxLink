@@ -21,7 +21,7 @@ final class TransferRuntime {
  final Handler main=new Handler(Looper.getMainLooper());
  final ExecutorService pool=Executors.newCachedThreadPool();
  final AtomicBoolean sending=new AtomicBoolean(),cancelled=new AtomicBoolean(),pairing=new AtomicBoolean();
- final FileTransfer files;
+ final FileTransfer files; final TrustedPeers trust;
  Nearby nearby;
  HotspotLink hotspot; final BleNearby ble;
  volatile boolean receiving;
@@ -36,10 +36,10 @@ final class TransferRuntime {
  private final ArrayDeque<String> log=new ArrayDeque<>();
  volatile TransferService service;
  TransferRuntime(Context c){
-  context=c;deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
+  context=c;trust=new TrustedPeers(c);deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
   files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));files.direct=new DirectFiles(files,new File(c.getFilesDir(),"direct-v9"));files.direct.concurrentVerify=c.getSharedPreferences("flux_runtime",0).getBoolean("concurrentVerify",false);bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
   dedicated=c.getSharedPreferences("flux_runtime",0).getBoolean("dedicated",true);restoreWifi=c.getSharedPreferences("flux_runtime",0).getBoolean("restoreWifi",false);files.endSession=()->main.postDelayed(()->{if(hotspot.reservation!=null&&files.incoming.get()==0)finishHotspot();},1200);
-  nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say);
+  nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say,trust);
   hotspot=new HotspotLink(this);ble=new BleNearby(this);
  }
  MainActivity screen(){return screen.get();}
@@ -58,12 +58,12 @@ final class TransferRuntime {
   notifyState();
  });}
  String history(){return String.join("\n",log);}
- boolean approve(String name,String code)throws Exception{MainActivity a=screen();return a!=null&&!a.isDestroyed()&&a.approve(name,code);}
+ int approve(String name,String code)throws Exception{MainActivity a=screen();return a!=null&&!a.isDestroyed()?a.approve(name,code):0;}
  boolean busy(){return receiving||sending.get()||pairing.get();}
  void startService(){context.startForegroundService(new Intent(context,TransferService.class));}
  void notifyState(){if(service!=null)service.refresh();ui(a->a.refreshHud());}
  void stopIfIdle(){if(!busy()&&service!=null)service.finishIfIdle();}
- void setName(String name){if(busy())return;deviceName=Nearby.clean(name);context.getSharedPreferences("flux_runtime",0).edit().putString("name",deviceName).apply();nearby.close();hotspot.close();nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say);hotspot=new HotspotLink(this);ip="";key="";selected="No receiver selected";}
+ void setName(String name){if(busy())return;deviceName=Nearby.clean(name);context.getSharedPreferences("flux_runtime",0).edit().putString("name",deviceName).apply();nearby.close();hotspot.close();nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say,trust);hotspot=new HotspotLink(this);ip="";key="";selected="No receiver selected";}
  void startReceiver()throws Exception{
   if(receiving)return;receiving=true;
   try{startService();files.start();nearby.start();receiveMessage="Waiting for a sender";lastReceiveProgress="";notifyState();}
