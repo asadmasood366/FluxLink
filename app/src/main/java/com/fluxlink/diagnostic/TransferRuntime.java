@@ -23,7 +23,7 @@ final class TransferRuntime {
  final AtomicBoolean sending=new AtomicBoolean(),cancelled=new AtomicBoolean(),pairing=new AtomicBoolean();
  final FileTransfer files;
  Nearby nearby;
- HotspotLink hotspot;
+ HotspotLink hotspot; final BleNearby ble;
  volatile boolean receiving;
  volatile int bandPreference; volatile boolean parallelEnabled;
  boolean dedicated,restoreWifi; long idleSince; final Runnable idleCheck=new Runnable(){public void run(){if(hotspot.reservation==null)return;if(files.incoming.get()>0){idleSince=android.os.SystemClock.elapsedRealtime();}else if(android.os.SystemClock.elapsedRealtime()-idleSince>=300000){finishHotspot();return;}main.postDelayed(this,15000);}};
@@ -32,15 +32,15 @@ final class TransferRuntime {
  String sendMessage="Nothing sending yet",receiveMessage="Waiting for a connection",btMessage="Bluetooth finds devices even without shared Wi-Fi.",btReceiveMessage="Bluetooth will arrange a private hotspot when a sender connects.";
  String selected="No receiver selected",ip="",key="";
  List<String> alternatives=Collections.emptyList();
- String lastSendProgress="",lastReceiveProgress="";
+ String lastSendProgress="",lastReceiveProgress="",wireResult=""; final ArrayDeque<Float> speedSamples=new ArrayDeque<>();
  private final ArrayDeque<String> log=new ArrayDeque<>();
  volatile TransferService service;
  TransferRuntime(Context c){
   context=c;deviceName=Nearby.clean(c.getSharedPreferences("flux_runtime",0).getString("name",Build.MODEL));
-  files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));files.direct=new DirectFiles(files,new File(c.getFilesDir(),"direct-v9"));bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
+  files=new FileTransfer(c.getContentResolver(),this::say);files.parallel=new ParallelFiles(files,new File(c.getFilesDir(),"partial-v8"));files.direct=new DirectFiles(files,new File(c.getFilesDir(),"direct-v9"));files.direct.concurrentVerify=c.getSharedPreferences("flux_runtime",0).getBoolean("concurrentVerify",false);bandPreference=c.getSharedPreferences("flux_runtime",0).getInt("band",0);parallelEnabled=c.getSharedPreferences("flux_runtime",0).getBoolean("parallel",false);
   dedicated=c.getSharedPreferences("flux_runtime",0).getBoolean("dedicated",true);restoreWifi=c.getSharedPreferences("flux_runtime",0).getBoolean("restoreWifi",false);files.endSession=()->main.postDelayed(()->{if(hotspot.reservation!=null&&files.incoming.get()==0)finishHotspot();},1200);
   nearby=new Nearby(deviceName,()->files.secret,this::approve,this::say);
-  hotspot=new HotspotLink(this);
+  hotspot=new HotspotLink(this);ble=new BleNearby(this);
  }
  MainActivity screen(){return screen.get();}
  void attach(MainActivity a){screen=new WeakReference<>(a);}
@@ -48,8 +48,10 @@ final class TransferRuntime {
  void ui(java.util.function.Consumer<MainActivity> call){main.post(()->{MainActivity a=screen();if(a!=null&&!a.isDestroyed())call.accept(a);});}
  void say(String s){main.post(()->{
   if(log.size()>=200)log.removeFirst();log.addLast(s);
-  if(s.startsWith("Sending ")||s.startsWith("Sent and verified ")||s.startsWith("Send failed")||s.startsWith("File queue"))sendMessage=s;
-  if(s.startsWith("Sending ")||s.startsWith("Sent and verified "))lastSendProgress=s;
+  if(s.startsWith("Sending ")||s.startsWith("Data sent ")||s.startsWith("Sent and verified ")||s.startsWith("Send failed")||s.startsWith("File queue"))sendMessage=s;
+  if(s.startsWith("Data sent "))wireResult=s;
+  if(s.startsWith("Sending ")){java.util.regex.Matcher m=java.util.regex.Pattern.compile("([0-9.]+) MB/s").matcher(s);if(m.find()){if(speedSamples.size()>=40)speedSamples.removeFirst();speedSamples.addLast(Float.parseFloat(m.group(1)));}}
+  if(s.startsWith("Sending ")||s.startsWith("Data sent ")||s.startsWith("Sent and verified "))lastSendProgress=s;
   if(s.startsWith("Receiving ")||s.startsWith("Saved Downloads")||s.startsWith("File receive failed"))receiveMessage=s;
   if(s.startsWith("Receiving ")||s.startsWith("Saved Downloads"))lastReceiveProgress=s;
   MainActivity a=screen();if(a!=null&&!a.isDestroyed())a.say(s);
@@ -67,12 +69,12 @@ final class TransferRuntime {
   try{startService();files.start();nearby.start();receiveMessage="Waiting for a sender";lastReceiveProgress="";notifyState();}
   catch(Exception e){receiving=false;nearby.stop();files.stopReceiving();stopIfIdle();throw e;}
  }
- void stopReceiver(){if(!receiving)return;main.removeCallbacks(idleCheck);receiving=false;hotspot.stopReceiver();nearby.stop();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
+ void stopReceiver(){if(!receiving)return;main.removeCallbacks(idleCheck);receiving=false;ble.stopAdvertising();hotspot.stopReceiver();nearby.stop();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
  void cancel(){if(!sending.get())return;cancelled.set(true);files.cancelSending();say("Send failed: cancellation requested");}
  void startSend(List<Uri> uris,String dst,String source,byte[] secret,Network network,int streams)throws Exception{
   if(!sending.compareAndSet(false,true))throw new IllegalStateException("Transfer already running");
   cancelled.set(false);try{startService();}catch(Exception e){sending.set(false);throw e;}
-  List<Uri> list=new ArrayList<>(uris);List<String> candidates=new ArrayList<>(alternatives);lastSendProgress="";sendMessage="Sending "+list.size()+" file(s)…";notifyState();
+  List<Uri> list=new ArrayList<>(uris);List<String> candidates=new ArrayList<>(alternatives);lastSendProgress="";wireResult="";speedSamples.clear();sendMessage="Sending "+list.size()+" file(s)…";notifyState();
   pool.submit(()->{
    String chosen=dst,chosenSource=source;if(network==null&&candidates.size()>1){double best=0;for(String candidate:candidates){if(cancelled.get())break;String src=localSource(candidate);if(src.isEmpty())continue;try{double rate=files.parallel.probe(candidate,src,secret,null,cancelled,1);say(String.format(Locale.US,"Authenticated route %s: %.1f MB/s",candidate,rate));if(rate>best){best=rate;chosen=candidate;chosenSource=src;}}catch(Exception ignored){}}}final String destination=chosen,local=chosenSource;ExecutorService lanes=Executors.newFixedThreadPool(parallelEnabled?1:Math.max(1,Math.min(streams,4)));AtomicInteger ok=new AtomicInteger();
    try{List<Future<?>> jobs=new ArrayList<>();for(Uri u:list)jobs.add(lanes.submit(()->{if(cancelled.get())return;try{if(!parallelEnabled||!files.direct.send(u,destination,local,secret,network,cancelled)&&!files.parallel.send(u,destination,local,secret,network,cancelled))files.send(u,destination,local,secret,network,cancelled);ok.incrementAndGet();}catch(Exception e){say("Send failed: "+e.getMessage());}}));for(Future<?> j:jobs)j.get();say("File queue: "+ok.get()+"/"+list.size()+" verified"+(cancelled.get()?" • cancelled":""));}
@@ -80,12 +82,13 @@ final class TransferRuntime {
    finally{lanes.shutdownNow();if(network!=null)try{files.finishSession(dst,secret,network);}catch(Exception e){say("Hotspot cleanup not acknowledged; receiver idle timeout will close it.");}for(Uri u:list)try{context.getContentResolver().releasePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}main.post(()->{sending.set(false);if(network!=null){hotspot.releaseNetwork();ip="";key="";selected="Transfer finished • hotspot released";ui(a->a.restoreRuntime());}notifyState();stopIfIdle();});}
   });
  }
+ void setConcurrentVerify(boolean value){files.direct.concurrentVerify=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("concurrentVerify",value).apply();}
  void setParallel(boolean value){parallelEnabled=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("parallel",value).apply();}
  void setBand(int value){bandPreference=value;context.getSharedPreferences("flux_runtime",0).edit().putInt("band",value).apply();}
  void setDedicated(boolean value){dedicated=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("dedicated",value).apply();}
  void markRestore(boolean value){restoreWifi=value;context.getSharedPreferences("flux_runtime",0).edit().putBoolean("restoreWifi",value).apply();}
  void hotspotStarted(){idleSince=android.os.SystemClock.elapsedRealtime();main.removeCallbacks(idleCheck);main.postDelayed(idleCheck,15000);}
- void finishHotspot(){if(hotspot.reservation==null)return;main.removeCallbacks(idleCheck);receiving=false;hotspot.stopReceiver();nearby.stop();files.stopReceiving();btReceiveMessage="Private hotspot closed • transfer finished";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
+ void finishHotspot(){if(hotspot.reservation==null)return;main.removeCallbacks(idleCheck);receiving=false;ble.stopAdvertising();hotspot.stopReceiver();nearby.stop();files.stopReceiving();btReceiveMessage="Private hotspot closed • transfer finished";ui(a->a.restoreRuntime());notifyState();stopIfIdle();offerRestore();}
  void offerRestore(){if(!restoreWifi)return;ui(a->a.offerWifiRestore());try{
   NotificationManager nm=context.getSystemService(NotificationManager.class);String channel="fluxlink_cleanup";nm.createNotificationChannel(new NotificationChannel(channel,"Connection restoration",NotificationManager.IMPORTANCE_DEFAULT));
   PendingIntent open=PendingIntent.getActivity(context,91,new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -95,5 +98,5 @@ final class TransferRuntime {
  void paired(String dst,byte[] secret,String label){alternatives=Collections.singletonList(dst);pairedRoutes(dst,secret,label,alternatives);}
  void pairedRoutes(String dst,byte[] secret,String label,List<String> routes){alternatives=new ArrayList<>(new LinkedHashSet<>(routes));ip=dst;key=FileTransfer.encode(secret);selected=label;ui(a->{a.restoreRuntime();if(a.foreground&&a.page==1)a.pickFiles();});}
  void lost(){ip="";key="";selected="Connection lost";ui(a->a.restoreRuntime());}
- void destroyWork(){main.removeCallbacks(idleCheck);receiving=false;pairing.set(false);cancel();nearby.stop();hotspot.stopReceiver();hotspot.releaseNetwork();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";lost();notifyState();offerRestore();}
+ void destroyWork(){main.removeCallbacks(idleCheck);receiving=false;ble.stopAdvertising();pairing.set(false);cancel();nearby.stop();hotspot.stopReceiver();hotspot.releaseNetwork();files.stopReceiving();receiveMessage="Receiver stopped";btReceiveMessage="Bluetooth receiver stopped";lost();notifyState();offerRestore();}
 }
