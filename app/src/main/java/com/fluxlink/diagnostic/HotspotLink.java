@@ -181,7 +181,7 @@ final class HotspotLink {
      });
     }
     @Override public void onUnavailable(){a.main.post(()->{if(token==joinGeneration){failJoin("Wi-Fi connection declined or unavailable.");}});}
-    @Override public void onLost(Network n){a.main.post(()->{if(token==joinGeneration){releaseNetwork();a.pairing.set(false);status("Hotspot connection lost. Select receiver again.");a.say("Bluetooth sender: Wi-Fi network lost");a.lost();}});}
+    @Override public void onLost(Network n){a.main.post(()->{if(token==joinGeneration){releaseNetwork();a.pairing.set(false);status("Hotspot connection lost. Select receiver again.");a.say("Bluetooth sender: Wi-Fi network lost");a.lost();a.notifyState();a.stopIfIdle();}});}
    };
    cm.requestNetwork(req,callback,45000);
    a.main.postDelayed(()->{if(token==joinGeneration&&a.pairing.get()){failJoin("Hotspot connection timed out. Retry.");}},60000);
@@ -212,7 +212,7 @@ final class HotspotLink {
  void failJoin(String message){a.pairing.set(false);releaseNetwork();a.selected="Connection failed • tap device to retry";status(message);a.say(message);a.ui(v->{v.selectedStatus.setText(a.selected);v.refreshDiscoveryHud();if(v.foreground&&v.page==1){v.automaticBle(false);v.scanNearby();}});}
  static boolean validIp(String ip){try{return ip.matches("[0-9.]+")&&InetAddress.getByName(ip) instanceof Inet4Address&&ip.split("\\.").length==4;}catch(Exception e){return false;}}
  static boolean sameSubnet(LinkAddress a,String ip){try{byte[] x=a.getAddress().getAddress(),y=InetAddress.getByName(ip).getAddress();if(x.length!=4||y.length!=4)return false;for(int i=0;i<a.getPrefixLength();i++)if(((x[i/8]^y[i/8])&(1<<(7-i%8)))!=0)return false;return true;}catch(Exception e){return false;}}
- void releaseNetwork(){++joinGeneration;ConnectivityManager.NetworkCallback c=callback;callback=null;network=null;if(c!=null)try{cm.unregisterNetworkCallback(c);}catch(Exception ignored){}}
+ void releaseNetwork(){a.linkReleased();++joinGeneration;ConnectivityManager.NetworkCallback c=callback;callback=null;network=null;if(c!=null)try{cm.unregisterNetworkCallback(c);}catch(Exception ignored){}}
  void stopReceiver(){++generation;starting=false;activeBand=0;CompletableFuture<byte[]> waiting=preparing;preparing=null;if(waiting!=null)waiting.completeExceptionally(new IOException("Receiver stopped"));BluetoothServerSocket s=server;server=null;if(s!=null)try{s.close();}catch(IOException ignored){}for(BluetoothSocket x:sockets)closeSocket(x);WifiManager.LocalOnlyHotspotReservation r=reservation;reservation=null;if(r!=null)r.close();}
  void close(){closed=true;stopReceiver();releaseNetwork();worker.shutdownNow();timer.shutdownNow();}
 }
