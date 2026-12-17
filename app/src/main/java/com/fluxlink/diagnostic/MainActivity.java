@@ -32,7 +32,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 public class MainActivity extends Activity {
- LinearLayout ui,peers,root,nav,nearbyList,manualPanel; FrameLayout content; ScrollView[] pages=new ScrollView[5]; TextView[] tabs=new TextView[4]; int page=0; TextView sendStatus,receiveStatus,receiveToggle,selectedStatus,homeStatus,scanStatus; ProgressBar sendProgress,receiveProgress; ImageView qr; EditText sendIp,sendKey; Nearby nearby; TransferRuntime runtime; volatile boolean foreground=false;boolean scanning=false; TransferHud hud,sendHud,receiveHud; TextView liveBanner; LinearLayout qrPanel; GridLayout bleList; TextView bleStatus,wireStatus,shareStatus; SpeedGraph graph; RadarView radar,receiveRadar; LinearLayout sendMetrics,connectionOptions,shareControls,receiveOptions,advancedSettings,discoveryControls; TextView primaryShare,changeFiles,receiveMore,advancedToggle,connectionSummary,cancelShare; TextView discoveryHeadline,discoveryHint,receiveVisibility,refreshNearby,connectionHeader,receiveDeviceName; final Map<String,PeerTile> tiles=new LinkedHashMap<>(); List<BleNearby.Peer> visiblePeers=Collections.emptyList(); final ArrayList<Uri> shareQueue=new ArrayList<>(); boolean selectionReady=false; final int BG=0xff141518,CARD=0xff24262b,INK=0xfff0f1f5,MUTED=0xffb8bdc8,ACCENT=0xffa8c7fa; String deviceName; HotspotLink hotspot; TextView btStatus,btReceiveStatus; LinearLayout btDevices; boolean btRegistered=false; int btPending=0; final Set<String> btSeen=new HashSet<>(); TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; Updater updater; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
+ LinearLayout ui,peers,root,nav,nearbyList,manualPanel; FrameLayout content; ScrollView[] pages=new ScrollView[5]; TextView[] tabs=new TextView[4]; int page=0; TextView sendStatus,receiveStatus,receiveToggle,selectedStatus,homeStatus,scanStatus; ProgressBar sendProgress,receiveProgress; ImageView qr; EditText sendIp,sendKey; Nearby nearby; TransferRuntime runtime; volatile boolean foreground=false;boolean scanning=false; TransferHud hud,sendHud,receiveHud; TextView liveBanner; LinearLayout qrPanel; GridLayout bleList; TextView bleStatus,wireStatus,shareStatus; SpeedGraph graph; RadarView radar,receiveRadar; LinearLayout sendMetrics,connectionOptions,shareControls,receiveOptions,advancedSettings,discoveryControls; TextView primaryShare,changeFiles,receiveMore,advancedToggle,connectionSummary,cancelShare; TextView discoveryHeadline,discoveryHint,receiveVisibility,refreshNearby,connectionHeader,receiveDeviceName; final Map<String,PeerTile> tiles=new LinkedHashMap<>(); List<BleNearby.Peer> visiblePeers=Collections.emptyList(); final ArrayList<Uri> shareQueue=new ArrayList<>(); boolean selectionReady=false,recipientChosen=false; final int BG=0xff141518,CARD=0xff24262b,INK=0xfff0f1f5,MUTED=0xffb8bdc8,ACCENT=0xffa8c7fa; String deviceName; HotspotLink hotspot; TextView btStatus,btReceiveStatus; LinearLayout btDevices; boolean btRegistered=false; int btPending=0; final Set<String> btSeen=new HashSet<>(); TextView log,pairDisplay; EditText a,b,localA,localB,pair; Spinner seconds; FileTransfer transfers; Updater updater; volatile int preferredStreams=4; final Handler handler=new Handler(Looper.getMainLooper());
  WifiP2pManager mgr; WifiP2pManager.Channel ch;
  boolean registered=false; volatile ServerSocket server;
  final int PORT=47631, MAGIC=0x464c3031;
@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
   actionButton(connectionOptions,"Scan QR code",false,this::openScanner);
   actionButton(connectionOptions,"Classic Bluetooth",false,()->bluetooth(1));btDevices=column();add(connectionOptions,btDevices,4);
   actionButton(connectionOptions,"Manual connection",false,()->manualPanel.setVisibility(manualPanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
-  LinearLayout original=ui;manualPanel=column();add(connectionOptions,manualPanel,4);ui=manualPanel;sendIp=field("Receiver IP address");sendKey=field("Receiver pairing code");actionButton(ui,"Use this connection",true,this::pickFiles);manualPanel.setVisibility(View.GONE);ui=original;
+  LinearLayout original=ui;manualPanel=column();add(connectionOptions,manualPanel,4);ui=manualPanel;sendIp=field("Receiver IP address");sendKey=field("Receiver pairing code");actionButton(ui,"Use this connection",true,()->{if(!ip(val(sendIp))||val(sendKey).isEmpty()){toast("Enter receiver address and code");return;}recipientChosen=true;pickFiles();});manualPanel.setVisibility(View.GONE);ui=original;
   actionButton(connectionOptions,"Scan QR from image",false,()->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.setType("image/*");intent.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(intent,79);});
   bleStatus=text("",12,MUTED,false);add(connectionOptions,bleStatus,6);scanStatus=text("",12,MUTED,false);add(connectionOptions,scanStatus,4);btStatus=text("",12,MUTED,false);add(connectionOptions,btStatus,4);
   connectionOptions.setVisibility(View.GONE);
@@ -203,7 +203,7 @@ public class MainActivity extends Activity {
  void refreshDiscoveryHud(){
   if(runtime==null)return;
   boolean sending=runtime.sending.get(),connecting=runtime.pairing.get(),hasFiles=!shareQueue.isEmpty();
-  boolean connected=ip(val(sendIp))&&!val(sendKey).isEmpty()&&!connecting;
+  boolean connected=recipientChosen&&ip(val(sendIp))&&!val(sendKey).isEmpty()&&!connecting;
   boolean sent=runtime.sendMessage.startsWith("File queue")&&runtime.sendMessage.matches("File queue: (\\d+)/\\1 verified");
   boolean failed=runtime.sendMessage.startsWith("Send failed");
   boolean incoming=runtime.receiveMessage.startsWith("Receiving "),saved=runtime.receiveMessage.startsWith("Saved Downloads"),receiveFailed=runtime.receiveMessage.startsWith("File receive failed");
@@ -285,14 +285,14 @@ public class MainActivity extends Activity {
  }
  void showAddresses(Set<String> opts){if(opts.isEmpty()){say("No gateway or direct group owner found; enter peer IPv4 manually.");return;}String[] list=opts.toArray(new String[0]);new AlertDialog.Builder(this).setTitle("Possible receiver addresses (confirm on receiver)").setItems(list,(d,i)->{a.setText(list[i]);localA.setText(bestSource(list[i]));}).show();}
  String bestSource(String dest){try{byte[] target=InetAddress.getByName(dest).getAddress();int best=-1;String result="";for(NetworkInterface ni:Collections.list(NetworkInterface.getNetworkInterfaces())){if(!ni.isUp()||ni.isLoopback())continue;for(InterfaceAddress ia:ni.getInterfaceAddresses()){if(!(ia.getAddress() instanceof Inet4Address))continue;byte[] source=ia.getAddress().getAddress();int prefix=ia.getNetworkPrefixLength();if(prefix<1||prefix>32)continue;boolean match=true;for(int k=0;k<prefix;k++)if(((source[k/8]^target[k/8])&(1<<(7-k%8)))!=0){match=false;break;}if(match&&prefix>best){best=prefix;result=ia.getAddress().getHostAddress();}}}return result;}catch(Exception e){return "";}}
- void connectionReady(){selectionReady=true;if(foreground&&page==1)continueSelectedConnection();}
+ void connectionReady(){recipientChosen=true;selectionReady=true;if(foreground&&page==1)continueSelectedConnection();}
  void continueSelectedConnection(){if(!selectionReady||!foreground||page!=1||busySending()||pairingUi.get())return;selectionReady=false;if(ip(val(sendIp))&&!val(sendKey).isEmpty())pickFiles();}
  void pickFiles(){
   if(busySending()||pairingUi.get()){toast("Another transfer or connection is running");return;}
   if(!shareQueue.isEmpty()){
-   if(!ip(val(sendIp))||val(sendKey).isEmpty()){refreshDiscoveryHud();return;}
+   if(!recipientChosen||!ip(val(sendIp))||val(sendKey).isEmpty()){refreshDiscoveryHud();return;}
    ArrayList<Uri> items=new ArrayList<>(shareQueue);
-   if(startSelectedFiles(items)){shareQueue.clear();refreshDiscoveryHud();}return;
+   if(startSelectedFiles(items)){recipientChosen=false;selectionReady=false;shareQueue.clear();refreshDiscoveryHud();}return;
   }
   openFilePicker();
  }
@@ -302,7 +302,7 @@ public class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==85){startReceiverNow();return;}if(req==86){if(wifiEnabled()){runtime.markRestore(false);getSystemService(NotificationManager.class).cancel(47636);}return;}if(req==82){if(result==RESULT_OK)bluetooth(btPending);else{runtime.ble.scanState="Bluetooth is off";if(runtime.receiving)runtime.ble.visibilityState="Bluetooth is off";refreshDiscoveryHud();toast("Bluetooth stays off; Wi-Fi and QR still work.");}return;}if(req==83){btReceiveStatus.setText(result>0?"Bluetooth visible • waiting for sender":"Bluetooth visibility declined • paired devices may still connect");requestNotifications();return;}if(req==78){if(result==RESULT_OK&&data!=null){String raw=data.getStringExtra(QrScannerActivity.RESULT);if(raw!=null)readQr(raw);}return;}if(req==79){if(result==RESULT_OK&&data!=null&&data.getData()!=null)decodeQrImage(data.getData());return;}if(req!=77||result!=RESULT_OK||data==null)return;
   List<Uri> files=new ArrayList<>();if(data.getClipData()!=null){for(int j=0;j<data.getClipData().getItemCount();j++)files.add(data.getClipData().getItemAt(j).getUri());}else if(data.getData()!=null)files.add(data.getData());if(files.isEmpty())return;
-  shareQueue.clear();shareQueue.addAll(files);for(Uri u:files)try{getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}showPage(1);if(ip(val(sendIp))&&!val(sendKey).isEmpty())pickFiles();
+  shareQueue.clear();shareQueue.addAll(files);for(Uri u:files)try{getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}if(recipientChosen&&ip(val(sendIp))&&!val(sendKey).isEmpty())selectionReady=true;showPage(1);
  }
  boolean startSelectedFiles(List<Uri> files){
   String dst=val(sendIp);if(!ip(dst)){toast("Select a receiver first");return false;}final Network transferNetwork=hotspot.network;final String source=transferNetwork==null?bestSource(dst):"";byte[] key;try{key=FileTransfer.decode(val(sendKey));}catch(Exception e){toast("Invalid pairing code");return false;}
@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
  void acceptShare(Intent intent){
   if(intent==null)return;String action=intent.getAction();if(!Intent.ACTION_SEND.equals(action)&&!Intent.ACTION_SEND_MULTIPLE.equals(action))return;if(busySending()||pairingUi.get()){toast("Finish the current transfer or connection before sharing more files");return;}
   ArrayList<Uri> items=new ArrayList<>();try{if(Intent.ACTION_SEND.equals(action)){Uri u=intent.getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)items.add(u);}else{ArrayList<Uri> many=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(many!=null)items.addAll(many);}if(items.isEmpty()&&intent.getClipData()!=null)for(int i=0;i<intent.getClipData().getItemCount();i++){Uri u=intent.getClipData().getItemAt(i).getUri();if(u!=null)items.add(u);}}catch(Exception e){toast("Cannot read shared files");return;}
-  selectionReady=false;hotspot.releaseNetwork();runtime.lost();sendIp.setText("");sendKey.setText("");shareQueue.clear();for(Uri u:new LinkedHashSet<>(items))if(u!=null&&"content".equals(u.getScheme())&&shareQueue.size()<500)shareQueue.add(u);
+  selectionReady=false;recipientChosen=false;hotspot.releaseNetwork();runtime.lost();sendIp.setText("");sendKey.setText("");shareQueue.clear();for(Uri u:new LinkedHashSet<>(items))if(u!=null&&"content".equals(u.getScheme())&&shareQueue.size()<500)shareQueue.add(u);
   if(shareQueue.isEmpty()){toast("Share files or photos, not plain text");return;}showPage(1);setIntent(new Intent(this,MainActivity.class));
  }
 
