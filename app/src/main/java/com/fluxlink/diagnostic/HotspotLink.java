@@ -101,13 +101,16 @@ final class HotspotLink {
    @Override public void onStopped(){if(token!=generation||attempt!=attemptSerial)return;++attemptSerial;a.say("Bluetooth receiver: Android reports hotspot stopped");starting=false;preparing=null;activeBand=0;reservation=null;receiverStatus("Private hotspot stopped");result.completeExceptionally(new IOException("Hotspot stopped"));}
   };
   try{
-   if(band==0){wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
+   if(band==0){a.say("Bluetooth receiver: using Android-managed hotspot; repeat Wi-Fi approval may be required");wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
    String ssid=rememberedSsid(band),pass=UUID.randomUUID().toString().replace("-","");
    Class<?> type=Class.forName("android.net.wifi.SoftApConfiguration$Builder");Object builder=type.getConstructor().newInstance();
-   type.getMethod("setSsid",String.class).invoke(builder,ssid);type.getMethod("setPassphrase",String.class,int.class).invoke(builder,pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
-   type.getMethod("setBand",int.class).invoke(builder,band);SoftApConfiguration config=(SoftApConfiguration)type.getMethod("build").invoke(builder);
+   // Android 16 public builder methods. Older hidden setters are not reliable on retail devices.
+   type.getMethod("setWifiSsid",WifiSsid.class).invoke(builder,WifiSsid.fromBytes(ssid.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+   type.getMethod("setPassphrase",String.class,int.class).invoke(builder,pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
+   android.util.SparseIntArray channels=new android.util.SparseIntArray();channels.put(band,0);
+   type.getMethod("setChannels",android.util.SparseIntArray.class).invoke(builder,channels);SoftApConfiguration config=(SoftApConfiguration)type.getMethod("build").invoke(builder);
    WifiManager.class.getMethod("startLocalOnlyHotspotWithConfiguration",SoftApConfiguration.class,java.util.concurrent.Executor.class,WifiManager.LocalOnlyHotspotCallback.class).invoke(wifi,config,a.context.getMainExecutor(),cb);
-  }catch(Exception e){if(token!=generation||attempt!=attemptSerial||!starting||result.isDone())return;++attemptSerial;a.say("Bluetooth receiver: hotspot request exception "+e.getClass().getSimpleName());if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;preparing=null;result.completeExceptionally(e);}
+  }catch(Exception e){if(token!=generation||attempt!=attemptSerial||!starting||result.isDone())return;++attemptSerial;a.say("Bluetooth receiver: configured hotspot request failed: "+e.getClass().getSimpleName()+(e.getCause()==null?"":" / "+e.getCause().getClass().getSimpleName()));if(requested!=0&&index+1<bands.length){a.main.postDelayed(()->startBand(bands,index+1,token,result),600);return;}starting=false;preparing=null;result.completeExceptionally(e);}
  }
  void completePayload(CompletableFuture<byte[]> f){
   try{
@@ -115,7 +118,7 @@ final class HotspotLink {
    if(Build.VERSION.SDK_INT>=30){SoftApConfiguration config=reservation.getSoftApConfiguration();ssid=config.getSsid();pass=config.getPassphrase();int type=config.getSecurityType();if(type==SoftApConfiguration.SECURITY_TYPE_WPA3_SAE)security=3;else if(type!=SoftApConfiguration.SECURITY_TYPE_WPA2_PSK&&type!=SoftApConfiguration.SECURITY_TYPE_WPA3_SAE_TRANSITION)throw new IOException("Unsupported hotspot security");}
    else{WifiConfiguration config=reservation.getWifiConfiguration();ssid=config.SSID;pass=config.preSharedKey;}
    if(ssid==null||ssid.isEmpty()||pass==null||a.files.secret==null)throw new IOException("Hotspot credentials unavailable");
-   ssid=unquote(ssid);pass=unquote(pass);
+   ssid=unquote(ssid);pass=unquote(pass);a.say(ssid.startsWith("FluxLink-")?"Bluetooth receiver: remembered hotspot name in use":"Bluetooth receiver: system-managed hotspot name in use; Wi-Fi approval may repeat");
    ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
    out.writeUTF(ssid);out.writeUTF(pass);out.writeInt(security);out.write(a.files.secret);out.writeUTF(String.join(",",Nearby.addresses()));out.flush();
    if(bytes.size()>PAYLOAD)throw new IOException("Hotspot details too long");a.say("Bluetooth receiver: hotspot connection details prepared");f.complete(bytes.toByteArray());
@@ -154,7 +157,7 @@ final class HotspotLink {
  }
  void join(String ssid,String pass,int security,byte[] key,String ips){
   if(closed){a.pairing.set(false);return;}
-  status("Joining receiver's Wi-Fi hotspot… approve Android's connection prompt.");
+  status("Connecting to receiver Wi-Fi… Android may request approval.");
   int token=++joinGeneration;
   try{
    WifiNetworkSpecifier.Builder spec=new WifiNetworkSpecifier.Builder().setSsid(ssid);
