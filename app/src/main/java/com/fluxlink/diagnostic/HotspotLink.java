@@ -49,6 +49,8 @@ final class HotspotLink {
    return bytes.toByteArray();
   }
  }
+ synchronized String rememberedSsid(int band){SharedPreferences prefs=a.context.getSharedPreferences("fluxlink_hotspot_identity",Context.MODE_PRIVATE);String k="ssid_"+band;String ssid=prefs.getString(k,null);if(ssid==null){ssid="FluxLink-"+UUID.randomUUID().toString().substring(0,12);prefs.edit().putString(k,ssid).apply();}return ssid;}
+ synchronized void resetRememberedNetwork(){a.context.getSharedPreferences("fluxlink_hotspot_identity",Context.MODE_PRIVATE).edit().clear().apply();}
  int preferredBand(int peerCaps){
   int common=capabilities()&peerCaps;
   int requested=a.bandPreference==2?2:a.bandPreference==1?1:a.bandPreference==3?4:((common&4)!=0?4:(common&2)!=0?2:1);
@@ -100,7 +102,7 @@ final class HotspotLink {
   };
   try{
    if(band==0){wifi.startLocalOnlyHotspot(cb,new Handler(Looper.getMainLooper()));return;}
-   String ssid="FluxLink-"+UUID.randomUUID().toString().substring(0,8),pass=UUID.randomUUID().toString().replace("-","");
+   String ssid=rememberedSsid(band),pass=UUID.randomUUID().toString().replace("-","");
    Class<?> type=Class.forName("android.net.wifi.SoftApConfiguration$Builder");Object builder=type.getConstructor().newInstance();
    type.getMethod("setSsid",String.class).invoke(builder,ssid);type.getMethod("setPassphrase",String.class,int.class).invoke(builder,pass,band==4?SoftApConfiguration.SECURITY_TYPE_WPA3_SAE:SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
    type.getMethod("setBand",int.class).invoke(builder,band);SoftApConfiguration config=(SoftApConfiguration)type.getMethod("build").invoke(builder);
