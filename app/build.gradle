@@ -8,7 +8,7 @@ android {
   minSdk 29
   targetSdk 35
   versionCode = buildNumber
-  versionName = "0.15.${buildNumber}"
+  versionName = "0.16.${buildNumber}"
  }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  def keyPath = System.getenv('FLUXLINK_KEYSTORE_PATH')
