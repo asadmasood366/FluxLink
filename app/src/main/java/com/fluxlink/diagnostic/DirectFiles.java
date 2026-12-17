@@ -39,8 +39,10 @@ final class DirectFiles {
  }
  DirectFiles(FileTransfer f,File dir){this(f,dir,false);}
  DirectFiles(FileTransfer f,File dir,boolean wide){owner=f;root=dir;protocol=wide?CMD64:CMD;PART=(wide?64:32)*MIB;root.mkdirs();}
- int parts(long n){return(int)((n+PART-1)/PART);}
- int length(long size,int i){return(int)Math.min(PART,size-(long)i*PART);}
+ static int partsFor(long n,int part){return(int)((n+part-1)/part);}
+ int parts(long n){return partsFor(n,PART);}
+ static int lengthFor(long size,int i,int part){return(int)Math.min(part,size-(long)i*part);}
+ int length(long size,int i){return lengthFor(size,i,PART);}
  static String hex(byte[] b){return ParallelFiles.hex(b);}
  static void ack(FileTransfer.Session s)throws Exception{ParallelFiles.ack(s);}
  static void requireAck(FileTransfer.Session s)throws Exception{ParallelFiles.requireAck(s);}
@@ -73,7 +75,7 @@ final class DirectFiles {
    st=new State(f,id,name,size,pending,new byte[parts(size)],false);st.persist();states.put(f.getName(),st);return st;
   }catch(Exception e){owner.resolver.delete(pending,null,null);throw e;}
  }
- synchronized boolean hasPending(String id,String name,long size)throws Exception{try{State st=state(id,name,size,false);return !st.published&&!isPublished(st.uri)&&exists(st.uri);}catch(IOException e){return false;}}
+ synchronized boolean hasPending(String id,String name,long size)throws Exception{File f=new File(root,nameKey(id,name,size)+".map");if(!states.containsKey(f.getName())&&!f.exists()&&!new File(f.getPath()+".bak").exists())return false;State st=state(id,name,size,false);return !st.published&&!isPublished(st.uri)&&exists(st.uri);}
  void verifyAvailable(State st)throws Exception{synchronized(st.hashLock){
   if(st.digest!=null||st.published)return;
   ParcelFileDescriptor fd=owner.resolver.openFileDescriptor(st.uri,"r");if(fd==null)throw new IOException("Cannot verify destination");
