@@ -17,9 +17,10 @@ import java.util.concurrent.atomic.*;
 
 /** Versioned direct-to-MediaStore engine. Only authenticated file sessions reach this class. */
 final class DirectFiles {
- static final String CMD="FluxLink-direct-v9";
- static final int PART=32*1024*1024, MAX_PARTS=4096, PROBE=4*1024*1024;
- static final long MAX=1L*PART*MAX_PARTS, TTL=24L*3600000;
+ static final String CMD="FluxLink-direct-v9", CMD64="FluxLink-direct-v10";
+ final String protocol; final int PART;
+ static final int PROBE=4*1024*1024;
+ static final long MAX=128L*1024*1024*1024, TTL=24L*3600000;
  final FileTransfer owner; final File root; volatile boolean concurrentVerify=false;
  volatile int maxLanes=8,bufferMode=0; volatile boolean largeRecords=true;
  static final int MIB=1024*1024;
@@ -36,9 +37,10 @@ final class DirectFiles {
   synchronized long bytes(){long n=0;for(int i=0;i<map.length;i++)if(map[i]==1)n+=length(size,i);return n;}
   synchronized boolean complete(){for(byte b:map)if(b!=1)return false;return writing.isEmpty();}
  }
- DirectFiles(FileTransfer f,File dir){owner=f;root=dir;root.mkdirs();}
- static int parts(long n){return(int)((n+PART-1)/PART);}
- static int length(long size,int i){return(int)Math.min(PART,size-(long)i*PART);}
+ DirectFiles(FileTransfer f,File dir){this(f,dir,false);}
+ DirectFiles(FileTransfer f,File dir,boolean wide){owner=f;root=dir;protocol=wide?CMD64:CMD;PART=(wide?64:32)*MIB;root.mkdirs();}
+ int parts(long n){return(int)((n+PART-1)/PART);}
+ int length(long size,int i){return(int)Math.min(PART,size-(long)i*PART);}
  static String hex(byte[] b){return ParallelFiles.hex(b);}
  static void ack(FileTransfer.Session s)throws Exception{ParallelFiles.ack(s);}
  static void requireAck(FileTransfer.Session s)throws Exception{ParallelFiles.requireAck(s);}
@@ -71,6 +73,7 @@ final class DirectFiles {
    st=new State(f,id,name,size,pending,new byte[parts(size)],false);st.persist();states.put(f.getName(),st);return st;
   }catch(Exception e){owner.resolver.delete(pending,null,null);throw e;}
  }
+ synchronized boolean hasPending(String id,String name,long size)throws Exception{try{State st=state(id,name,size,false);return !st.published&&!isPublished(st.uri)&&exists(st.uri);}catch(IOException e){return false;}}
  void verifyAvailable(State st)throws Exception{synchronized(st.hashLock){
   if(st.digest!=null||st.published)return;
   ParcelFileDescriptor fd=owner.resolver.openFileDescriptor(st.uri,"r");if(fd==null)throw new IOException("Cannot verify destination");
@@ -84,6 +87,7 @@ final class DirectFiles {
  void receive(FileTransfer.Session s)throws Exception{
   DataInputStream d=new DataInputStream(new ByteArrayInputStream(s.read()));int op=d.readUnsignedByte();String id=d.readUTF(),name=FileTransfer.safeName(d.readUTF());long size=d.readLong();int unused=d.readInt();if(d.available()!=0)throw new IOException("Bad direct command");
   if(op==0){ack(s);return;}
+  if(op==8&&protocol.equals(CMD64)){boolean pending=owner.direct.hasPending(id,name,size);s.write(new byte[]{(byte)(pending?1:0)},1);s.flush();return;}
   if(op==5){byte[] caps=ByteBuffer.allocate(4).putInt(FileTransfer.MAX_DATA_LANES).array();s.write(caps,caps.length);s.flush();return;}
   if(op==6){byte[] caps=ByteBuffer.allocate(4).putInt(Runtime.getRuntime().maxMemory()<192L*MIB?FileTransfer.CHUNK:FileTransfer.MAX_RECORD).array();s.write(caps,caps.length);s.flush();return;}
   if(op==1){int count=0;while(count<PROBE){byte[] b=s.read();if(b.length==0||count+b.length>PROBE)throw new IOException("Bad probe");count+=b.length;}ack(s);return;}
@@ -112,7 +116,7 @@ final class DirectFiles {
  <T>T call(String dst,String source,byte[] key,Network net,AtomicBoolean cancel,int timeout,Work<T> work)throws Exception{return call(dst,source,key,net,cancel,timeout,2*MIB,work);}
  <T>T call(String dst,String source,byte[] key,Network net,AtomicBoolean cancel,int timeout,int buffer,Work<T> work)throws Exception{
   if(cancel.get())throw new IOException("Cancelled");try(Socket socket=net==null?new Socket():net.getSocketFactory().createSocket()){
-   owner.sockets.add(socket);owner.outgoing.add(socket);try{if(cancel.get())throw new IOException("Cancelled");if(net==null&&!source.isEmpty())socket.bind(new InetSocketAddress(source,0));socket.setSendBufferSize(buffer);socket.connect(new InetSocketAddress(dst,FileTransfer.PORT),3500);FileTransfer.Session s=new FileTransfer.Session(socket,key,true);socket.setSoTimeout(timeout);byte[] h=FileTransfer.header(CMD,-4);s.write(h,h.length);s.flush();return work.run(s);}finally{owner.sockets.remove(socket);owner.outgoing.remove(socket);}
+   owner.sockets.add(socket);owner.outgoing.add(socket);try{if(cancel.get())throw new IOException("Cancelled");if(net==null&&!source.isEmpty())socket.bind(new InetSocketAddress(source,0));socket.setSendBufferSize(buffer);socket.connect(new InetSocketAddress(dst,FileTransfer.PORT),3500);FileTransfer.Session s=new FileTransfer.Session(socket,key,true);socket.setSoTimeout(timeout);byte[] h=FileTransfer.header(protocol,-4);s.write(h,h.length);s.flush();return work.run(s);}finally{owner.sockets.remove(socket);owner.outgoing.remove(socket);}
   }
  }
  void command(FileTransfer.Session s,int op,String id,String name,long size)throws Exception{command(s,op,id,name,size,0);}
@@ -127,12 +131,12 @@ final class DirectFiles {
   int cap=Math.min(maxLanes,remoteLimit(dst,source,key,net,cancel));if(Runtime.getRuntime().maxMemory()<192L*MIB)cap=Math.min(cap,8);else if(Runtime.getRuntime().maxMemory()<256L*MIB)cap=Math.min(cap,16);
   String k=dst+"|"+source+"|"+net+"|"+FileTransfer.encode(key)+"|"+cap+"|"+bufferMode;
   Tuning old=tuning.get(k);if(old!=null&&SystemClock.elapsedRealtime()-old.at<600000){owner.log.accept("Reusing tuned link: "+old.lanes+" streams • "+old.buffer/MIB+" MiB requested send buffer");return old;}
-  int winner=1,buffer=bufferMode==0?2*MIB:bufferMode*MIB;double best=0;
+  int winner=1,buffer=bufferMode==0?1*MIB:bufferMode*MIB;double best=0;
   for(int n:new int[]{1,2,4,6,8,10,12,16,24})try{if(cancel.get())break;if(n>cap)continue;double rate=probe(dst,source,key,net,cancel,n,buffer);owner.log.accept(String.format(Locale.US,"Link probe: %d streams • %d MiB requested • %.1f MB/s",n,buffer/MIB,rate));if(rate>best*(n>8?1.18:1.07)){best=rate;winner=n;}}catch(Exception e){owner.log.accept("Stream probe stopped: "+e.getMessage());break;}
   if(bufferMode==0&&best>0&&!cancel.get()){
    // Compare buffer sizes at the winning lane count, including a fresh baseline.
-   try{best=probe(dst,source,key,net,cancel,winner,2*MIB);}catch(Exception ignored){}
-   for(int b:new int[]{4,8})try{if(cancel.get())break;double rate=probe(dst,source,key,net,cancel,winner,b*MIB);owner.log.accept(String.format(Locale.US,"Buffer probe: %d streams • %d MiB requested • %.1f MB/s",winner,b,rate));if(rate>best*1.12){best=rate;buffer=b*MIB;}}catch(Exception e){break;}
+   try{best=probe(dst,source,key,net,cancel,winner,1*MIB);}catch(Exception ignored){}
+   for(int b:new int[]{2,4,8})try{if(cancel.get())break;double rate=probe(dst,source,key,net,cancel,winner,b*MIB);owner.log.accept(String.format(Locale.US,"Buffer probe: %d streams • %d MiB requested • %.1f MB/s",winner,b,rate));if(rate>best*1.12){best=rate;buffer=b*MIB;}}catch(Exception e){break;}
   }
   Tuning selected=new Tuning(winner,buffer);if(tuning.size()>64)tuning.clear();tuning.put(k,selected);return selected;
  }
@@ -143,6 +147,7 @@ final class DirectFiles {
   final String fn=name;final long len=size;owner.log.accept("Sending "+fn+" • preparing integrity and link");
   Future<Integer> recordFuture=java.util.concurrent.CompletableFuture.supplyAsync(()->remoteRecord(dst,source,key,net,cancel));Future<Tuning> tune=java.util.concurrent.CompletableFuture.supplyAsync(()->tune(dst,source,key,net,cancel));MessageDigest sha=MessageDigest.getInstance("SHA-256");long count=0;try(InputStream in=owner.resolver.openInputStream(uri)){if(in==null)throw new IOException("Source unavailable");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancel.get())throw new IOException("Cancelled");sha.update(b,0,n);count+=n;}}
   if(count!=len)throw new IOException("Source changed");final String id=hex(sha.digest());Tuning chosen=tune.get();final int record=recordFuture.get();
+  if(protocol.equals(CMD64)&&call(dst,source,key,net,cancel,3000,s->{command(s,8,id,fn,len);byte[] reply=s.read();if(reply.length!=1||(reply[0]!=0&&reply[0]!=1))throw new IOException("Invalid resume capability");return reply[0]==1;}))return false;
   byte[] map=call(dst,source,key,net,cancel,15000,s->{command(s,2,id,fn,len);return s.read();});if(map.length!=parts(len))throw new IOException("Invalid resume map");
   ConcurrentLinkedQueue<Integer> queue=new ConcurrentLinkedQueue<>();AtomicLong bytes=new AtomicLong();for(int i=0;i<map.length;i++){if(map[i]==1)bytes.addAndGet(length(len,i));else if(map[i]==0)queue.add(i);else throw new IOException("Bad resume map");}
   long resumed=bytes.get();int lanes=Math.min(chosen.lanes,Math.max(1,queue.size()));owner.log.accept("Direct engine: "+(queue.isEmpty()?0:lanes)+" data streams • "+chosen.buffer/MIB+" MiB requested send buffer • "+record/1024+" KiB encrypted records • resumed "+resumed/1000000+" MB");
